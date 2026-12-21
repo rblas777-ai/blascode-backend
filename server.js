@@ -5,19 +5,22 @@ const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { initCloudDb, persistTenant, deleteTenantFromDb, persistMeta, getDbStatus } = require('./db');
 
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
     origin: '*',
-    methods: ['GET', 'POST']
+    methods: ['GET', 'POST', 'PUT', 'DELETE']
   }
 });
 
 const PORT = process.env.PORT || 3000;
 const API_SECRET_TOKEN = process.env.API_SECRET_TOKEN || 'MI_SECRET_TOKEN_YAPE_PLIN_2026';
 const ADMIN_PIN = process.env.ADMIN_PIN || '2021';
+const SUPER_ADMIN_KEY = process.env.SUPER_ADMIN_KEY || 'BLASCODE2026';
+const DEFAULT_TENANT_ID = (process.env.DEFAULT_TENANT_ID || 'PILOTO-01').toUpperCase();
 const DB_FILE = path.join(__dirname, 'database.json');
 let publicTunnelUrl = null;
 
@@ -39,74 +42,323 @@ function getLocalIPs() {
   return ips;
 }
 
-// Cargar o inicializar base de datos persistente en disco
+// Fecha actual en zona horaria Perú (UTC-5) formato YYYY-MM-DD
+function getPeruDateString(offsetDays = 0) {
+  const now = new Date();
+  const peruMs = now.getTime() - 5 * 60 * 60 * 1000 + offsetDays * 24 * 60 * 60 * 1000;
+  return new Date(peruMs).toISOString().slice(0, 10);
+}
+
+function createDefaultTenantRecord(id, name, ownerName, apiKey, existingSales = [], existingPayments = [], cajeraActive = true) {
+  return {
+    id: id.toUpperCase(),
+    name,
+    ownerName: ownerName || name,
+    phone: '',
+    apiKey: apiKey || API_SECRET_TOKEN,
+    adminPin: ADMIN_PIN,
+    active: true,
+    expiresAt: '2027-12-31',
+    suspendMessage: 'Tu suscripción BlasCode POS se encuentra vencida o suspendida. Contacta a soporte BlasCode (+51 940 787 433).',
+    cajeraActive: cajeraActive !== false,
+    createdAt: new Date().toISOString(),
+    lastPaymentAt: existingPayments.length > 0 ? existingPayments[0].receivedAt : null,
+    sales: Array.isArray(existingSales) ? existingSales : [],
+    payments: Array.isArray(existingPayments) ? existingPayments : []
+  };
+}
+
+// Cargar o migrar automáticamente base de datos a formato Multi-Negocio v2
 function loadDatabase() {
+  let rawParsed = null;
   try {
     if (fs.existsSync(DB_FILE)) {
       const raw = fs.readFileSync(DB_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (typeof parsed.cajeraActive === 'undefined') {
-        parsed.cajeraActive = true;
-      }
-      return parsed;
+      rawParsed = JSON.parse(raw);
     }
   } catch (err) {
     console.error('Error leyendo database.json:', err);
   }
+
+  // Si ya está en formato v2 Multi-Negocio
+  if (rawParsed && rawParsed.version === 2 && rawParsed.tenants) {
+    if (!rawParsed.appRelease) {
+      rawParsed.appRelease = {
+        versionCode: 3,
+        versionName: '2.0.0',
+        apkUrl: '/descargar-apk',
+        notes: 'Modo Multi-Negocio con Código de Tienda, Control de Licencias y Auto-Actualización OTA.',
+        mandatory: false,
+        updatedAt: new Date().toISOString()
+      };
+    }
+    if (!rawParsed.tenants[DEFAULT_TENANT_ID]) {
+      rawParsed.tenants[DEFAULT_TENANT_ID] = createDefaultTenantRecord(
+        DEFAULT_TENANT_ID,
+        'Minimarket El Piloto',
+        'El Piloto',
+        API_SECRET_TOKEN
+      );
+    }
+    return rawParsed;
+  }
+
+  // Migración automática transparente desde formato v1 (conserva ventas y pagos existentes)
+  const legacySales = rawParsed && Array.isArray(rawParsed.sales) ? rawParsed.sales : [];
+  const legacyPayments = rawParsed && Array.isArray(rawParsed.payments) ? rawParsed.payments : [];
+  const legacyCajera = rawParsed && typeof rawParsed.cajeraActive === 'boolean' ? rawParsed.cajeraActive : true;
+
+  console.log('🔄 Migrando database.json automáticamente a arquitectura Multi-Negocio v2...');
   return {
-    cajeraActive: true,
-    sales: [
-      {
-        id: 'VENTA-1001',
-        customerName: 'Carlos Mendoza',
-        amount: 15.50,
-        status: 'PENDIENTE',
-        walletUsed: null,
-        operationCode: null,
-        createdAt: new Date(Date.now() - 5 * 60 * 1000).toISOString()
-      },
-      {
-        id: 'VENTA-1002',
-        customerName: 'Maria Torres',
-        amount: 25.00,
-        status: 'PENDIENTE',
-        walletUsed: null,
-        operationCode: null,
-        createdAt: new Date().toISOString()
-      }
-    ],
-    payments: []
+    version: 2,
+    appRelease: {
+      versionCode: 3,
+      versionName: '2.0.0',
+      apkUrl: '/descargar-apk',
+      notes: 'Modo Multi-Negocio con Código de Tienda, Control de Licencias y Auto-Actualización OTA.',
+      mandatory: false,
+      updatedAt: new Date().toISOString()
+    },
+    tenants: {
+      'PILOTO-01': createDefaultTenantRecord(
+        'PILOTO-01',
+        'Minimarket El Piloto',
+        'El Piloto',
+        API_SECRET_TOKEN,
+        legacySales,
+        legacyPayments,
+        legacyCajera
+      ),
+      'DANNY-02': createDefaultTenantRecord(
+        'DANNY-02',
+        'Tienda Danny Revelo',
+        'Danny Revelo',
+        API_SECRET_TOKEN,
+        [],
+        [],
+        true
+      )
+    }
   };
 }
 
-function saveDatabase() {
+function saveDatabase(changedTenant = null, metaChanged = false) {
   try {
     fs.writeFileSync(DB_FILE, JSON.stringify(database, null, 2), 'utf-8');
   } catch (err) {
     console.error('Error guardando database.json:', err);
+  }
+  if (changedTenant) {
+    persistTenant(changedTenant);
+  }
+  if (metaChanged && database.appRelease) {
+    persistMeta('appRelease', database.appRelease);
   }
 }
 
 const database = loadDatabase();
 saveDatabase();
 
-// Middleware de autenticación para el Webhook del APK Android
-function verifyWebhookToken(req, res, next) {
-  const token = req.headers['x-api-key'] || req.headers['authorization'];
-  if (!token || token.replace('Bearer ', '') !== API_SECRET_TOKEN) {
+// Normalizar código de negocio (mayúsculas, letras/números/guion)
+function normalizeTenantId(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+}
+
+// Resolver negocio desde header, query o body (con retrocompatibilidad para APK v1)
+function resolveTenant(req, allowDefaultFallback = true) {
+  const rawId =
+    req.headers['x-tenant-id'] ||
+    (req.query && req.query.tenant) ||
+    (req.body && req.body.tenantId) ||
+    '';
+
+  const cleanId = normalizeTenantId(rawId);
+  if (cleanId) {
+    return database.tenants[cleanId] || null;
+  }
+
+  // Si no enviaron tenantId (APK antiguo v1), buscar si el API key es exclusivo de un negocio
+  const tokenHeader = req.headers['x-api-key'] || req.headers['authorization'];
+  const cleanToken = tokenHeader ? tokenHeader.replace('Bearer ', '').trim() : '';
+  if (cleanToken && cleanToken !== API_SECRET_TOKEN) {
+    const matchedByKey = Object.values(database.tenants).find(t => t.apiKey === cleanToken);
+    if (matchedByKey) return matchedByKey;
+  }
+
+  if (allowDefaultFallback) {
+    return database.tenants[DEFAULT_TENANT_ID] || Object.values(database.tenants)[0] || null;
+  }
+  return null;
+}
+
+// Verificar si la licencia de un negocio está activa y vigente
+function evaluateTenantLicense(tenant) {
+  if (!tenant) {
+    return { valid: false, reason: 'NOT_FOUND', message: 'Código de negocio no encontrado.' };
+  }
+  if (!tenant.active) {
+    return {
+      valid: false,
+      reason: 'SUSPENDED',
+      message: tenant.suspendMessage || 'Servicio suspendido. Contacta a soporte BlasCode (+51 940 787 433).'
+    };
+  }
+  if (tenant.expiresAt && /^\d{4}-\d{2}-\d{2}$/.test(tenant.expiresAt)) {
+    const todayPeru = getPeruDateString();
+    if (todayPeru > tenant.expiresAt) {
+      return {
+        valid: false,
+        reason: 'EXPIRED',
+        message: tenant.suspendMessage || `Licencia vencida el ${tenant.expiresAt}. Contacta a soporte BlasCode (+51 940 787 433).`
+      };
+    }
+  }
+  return { valid: true, reason: 'OK', message: 'Licencia activa' };
+}
+
+// Middleware: autenticar negocio + token + licencia para Webhook
+function verifyWebhookTenant(req, res, next) {
+  const tenant = resolveTenant(req, true);
+  if (!tenant) {
+    return res.status(404).json({
+      success: false,
+      message: 'Código de negocio no registrado en BlasCode POS.'
+    });
+  }
+
+  const tokenHeader = req.headers['x-api-key'] || req.headers['authorization'];
+  const cleanToken = tokenHeader ? tokenHeader.replace('Bearer ', '').trim() : '';
+
+  if (!cleanToken || cleanToken !== tenant.apiKey) {
     return res.status(401).json({
       success: false,
-      message: 'No autorizado: Token de Webhook inválido o ausente'
+      message: `No autorizado: Clave Secreta inválida para el negocio ${tenant.id}.`
+    });
+  }
+
+  const license = evaluateTenantLicense(tenant);
+  if (!license.valid) {
+    return res.status(403).json({
+      success: false,
+      licenseExpired: true,
+      reason: license.reason,
+      tenantId: tenant.id,
+      businessName: tenant.name,
+      message: license.message
+    });
+  }
+
+  req.tenant = tenant;
+  next();
+}
+
+// Middleware: autenticar Super-Admin (Roberto Blas)
+function verifySuperAdmin(req, res, next) {
+  const key = (req.headers['x-super-admin-key'] || (req.query && req.query.key) || '').toString().trim();
+  if (!key || key !== SUPER_ADMIN_KEY) {
+    return res.status(401).json({
+      success: false,
+      message: 'Acceso denegado: Clave Maestra Super-Admin incorrecta.'
     });
   }
   next();
 }
 
-// REST API Endpoints
+// =========================================================================
+// GESTIÓN DE SALAS AISLADAS SSE (CAJERAS) Y SOCKET.IO (PANEL WEB)
+// =========================================================================
+let sseClients = [];
 
-// 1. Webhook para recibir notificaciones desde el aplicativo Android
-app.post('/api/webhook/payment', verifyWebhookToken, (req, res) => {
+function notifySseClients(tenantId, event, data) {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  sseClients.forEach(client => {
+    if (client.tenantId === tenantId) {
+      try {
+        client.res.write(payload);
+      } catch (e) {}
+    }
+  });
+}
+
+function getConnectedCashiersCount(tenantId) {
+  return sseClients.filter(c => c.tenantId === tenantId).length;
+}
+
+// Heartbeat periódico (cada 25 segundos) para mantener vivo Render / Cloudflare y 4G/5G
+setInterval(() => {
+  const ping = `: keepalive\n\n`;
+  sseClients.forEach(client => {
+    try {
+      client.res.write(ping);
+    } catch (e) {}
+  });
+}, 25000);
+
+// =========================================================================
+// RUTA DEL PANEL SUPER-ADMIN (ROBERTO BLAS)
+// =========================================================================
+app.get('/admin', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'admin.html'));
+});
+
+// =========================================================================
+// ENDPOINTS PÚBLICOS DE VERSIÓN OTA (AUTO-ACTUALIZADOR APK) Y VERIFICACIÓN
+// =========================================================================
+app.get('/api/app/version', (req, res) => {
+  const release = database.appRelease || {};
+  res.json({
+    success: true,
+    versionCode: release.versionCode || 3,
+    versionName: release.versionName || '2.0.0',
+    apkUrl: release.apkUrl || '/descargar-apk',
+    notes: release.notes || '',
+    mandatory: Boolean(release.mandatory),
+    updatedAt: release.updatedAt || new Date().toISOString()
+  });
+});
+
+// Verificar código de negocio, clave y licencia desde el APK
+app.get('/api/tenant/verify', (req, res) => {
+  const tenant = resolveTenant(req, false) || resolveTenant(req, true);
+  if (!tenant) {
+    return res.status(404).json({
+      success: false,
+      message: 'Código de negocio no encontrado.'
+    });
+  }
+
+  const tokenHeader = req.headers['x-api-key'] || req.headers['authorization'];
+  const cleanToken = tokenHeader ? tokenHeader.replace('Bearer ', '').trim() : '';
+  if (cleanToken && cleanToken !== tenant.apiKey) {
+    return res.status(401).json({
+      success: false,
+      message: 'Clave Secreta incorrecta para este negocio.'
+    });
+  }
+
+  const license = evaluateTenantLicense(tenant);
+  res.json({
+    success: true,
+    tenantId: tenant.id,
+    businessName: tenant.name,
+    ownerName: tenant.ownerName,
+    licenseValid: license.valid,
+    licenseReason: license.reason,
+    licenseMessage: license.message,
+    expiresAt: tenant.expiresAt,
+    cajeraActive: tenant.cajeraActive !== false
+  });
+});
+
+// =========================================================================
+// ENDPOINTS MULTI-NEGOCIO (VENTAS, WEBHOOK, STREAM SSE, ESTADO CAJA)
+// =========================================================================
+
+// 1. Webhook para recibir notificaciones desde el aplicativo Android (Dueño)
+app.post('/api/webhook/payment', verifyWebhookTenant, (req, res) => {
   try {
+    const tenant = req.tenant;
     const { wallet, amount, currency, senderName, referenceCode, rawNotification, timestamp, deviceModel } = req.body;
 
     if (!amount || isNaN(parseFloat(amount))) {
@@ -115,8 +367,6 @@ app.post('/api/webhook/payment', verifyWebhookToken, (req, res) => {
 
     const numericAmount = parseFloat(amount);
 
-    // Si el celular envió "Desconocido" (ej. por asterisco en "Confirmación de Pago Roberto Bla* te envió un pago por S/ 1"),
-    // extraer el nombre real directamente desde rawNotification en el servidor
     let cleanSenderName = senderName || 'No especificado';
     if ((cleanSenderName === 'Desconocido' || cleanSenderName === 'No especificado') && rawNotification) {
       const m = rawNotification.match(/(?:Confirmaci[oó]n de Pago|Te yapearon!?|Plin de)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ\s\.\*]{2,45}?)\s+(?:te\s+envi[oó]|te\s+yape[oó]|por\s+S\/)/i);
@@ -125,11 +375,11 @@ app.post('/api/webhook/payment', verifyWebhookToken, (req, res) => {
       }
     }
 
-    // Control Anti-Duplicados: evitar registrar el mismo pago dos veces si viene de un reintento offline
-    const existingPayment = database.payments.find(p =>
+    // Control Anti-Duplicados aislado por negocio
+    const existingPayment = tenant.payments.find(p =>
       p.wallet === (wallet || 'DESCONOCIDO') &&
       Math.abs(p.amount - numericAmount) < 0.01 &&
-      p.senderName === (senderName || 'No especificado') &&
+      p.senderName === cleanSenderName &&
       (
         (referenceCode && referenceCode !== 'NO_CODE' && referenceCode !== 'SIN_CODIGO' && p.referenceCode === referenceCode) ||
         (timestamp && p.receivedAt === timestamp)
@@ -137,10 +387,12 @@ app.post('/api/webhook/payment', verifyWebhookToken, (req, res) => {
     );
 
     if (existingPayment) {
-      console.log(`[PAGO DUPLICADO IGNORADO] Ya estaba registrado el pago ${existingPayment.id}`);
+      console.log(`[${tenant.id}] [PAGO DUPLICADO IGNORADO] ${existingPayment.id}`);
       return res.status(200).json({
         success: true,
         duplicate: true,
+        tenantId: tenant.id,
+        businessName: tenant.name,
         message: 'Pago ya había sido registrado previamente',
         matchedSaleId: existingPayment.matchedSaleId,
         paymentId: existingPayment.id
@@ -149,6 +401,7 @@ app.post('/api/webhook/payment', verifyWebhookToken, (req, res) => {
 
     const paymentRecord = {
       id: `PAY-${Date.now()}`,
+      tenantId: tenant.id,
       wallet: wallet || 'DESCONOCIDO',
       amount: numericAmount,
       currency: currency || 'PEN',
@@ -160,8 +413,8 @@ app.post('/api/webhook/payment', verifyWebhookToken, (req, res) => {
       matchedSaleId: null
     };
 
-    // Intentar vincular automáticamente con una venta pendiente por el monto exacto
-    const pendingSale = database.sales.find(
+    // Vincular automáticamente con venta pendiente de ESTE negocio
+    const pendingSale = tenant.sales.find(
       sale => sale.status === 'PENDIENTE' && Math.abs(sale.amount - numericAmount) < 0.01
     );
 
@@ -171,29 +424,38 @@ app.post('/api/webhook/payment', verifyWebhookToken, (req, res) => {
       pendingSale.operationCode = paymentRecord.referenceCode;
       pendingSale.paidAt = new Date().toISOString();
       paymentRecord.matchedSaleId = pendingSale.id;
-      console.log(`[VINCULACIÓN EXITOSA] Venta ${pendingSale.id} vinculada con pago ${paymentRecord.referenceCode}`);
+      console.log(`[${tenant.id}] [VINCULACIÓN EXITOSA] Venta ${pendingSale.id} <-> Pago ${paymentRecord.referenceCode}`);
     } else {
-      console.log(`[PAGO RECIBIDO SIN VINCULAR] S/ ${numericAmount} de ${senderName}`);
+      console.log(`[${tenant.id}] [PAGO RECIBIDO] S/ ${numericAmount} de ${cleanSenderName}`);
     }
 
-    database.payments.unshift(paymentRecord);
-    saveDatabase();
+    tenant.payments.unshift(paymentRecord);
+    if (tenant.payments.length > 300) {
+      tenant.payments = tenant.payments.slice(0, 300);
+    }
+    tenant.lastPaymentAt = paymentRecord.receivedAt;
+    saveDatabase(tenant);
 
-    // Emitir notificación en tiempo real a todos los clientes web (Socket.io)
-    io.emit('payment_received', {
+    // Emitir SOLO a la sala WebSocket de ESTE negocio
+    io.to(`tenant:${tenant.id}`).emit('payment_received', {
+      tenantId: tenant.id,
       payment: paymentRecord,
       updatedSale: pendingSale || null,
-      cajeraActive: database.cajeraActive !== false
+      cajeraActive: tenant.cajeraActive !== false
     });
 
-    // Notificar a todos los celulares de Cajera conectados por SSE Stream
-    notifySseClients('payment_received', {
+    // Notificar SOLO a los celulares de Cajera conectados a ESTE negocio
+    notifySseClients(tenant.id, 'payment_received', {
+      tenantId: tenant.id,
+      businessName: tenant.name,
       payment: paymentRecord,
-      cajeraActive: database.cajeraActive !== false
+      cajeraActive: tenant.cajeraActive !== false
     });
 
     return res.status(200).json({
       success: true,
+      tenantId: tenant.id,
+      businessName: tenant.name,
       message: 'Notificación de pago procesada correctamente',
       matchedSaleId: paymentRecord.matchedSaleId,
       paymentId: paymentRecord.id,
@@ -205,13 +467,18 @@ app.post('/api/webhook/payment', verifyWebhookToken, (req, res) => {
   }
 });
 
-// 2. Obtener lista de ventas
+// 2. Obtener lista de ventas del negocio
 app.get('/api/sales', (req, res) => {
-  res.json({ success: true, sales: database.sales });
+  const tenant = resolveTenant(req, true);
+  if (!tenant) return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
+  res.json({ success: true, tenantId: tenant.id, businessName: tenant.name, sales: tenant.sales });
 });
 
-// 3. Crear nueva venta pendiente
+// 3. Crear nueva venta pendiente en el negocio
 app.post('/api/sales', (req, res) => {
+  const tenant = resolveTenant(req, true);
+  if (!tenant) return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
+
   const { customerName, amount } = req.body;
   if (!amount || isNaN(parseFloat(amount))) {
     return res.status(400).json({ success: false, message: 'El monto es obligatorio' });
@@ -227,8 +494,7 @@ app.post('/api/sales', (req, res) => {
     createdAt: new Date().toISOString()
   };
 
-  // Verificar si ya llegó recientemente un pago sin vincular con este mismo monto
-  const unmatchedPayment = database.payments.find(
+  const unmatchedPayment = tenant.payments.find(
     p => !p.matchedSaleId && Math.abs(p.amount - newSale.amount) < 0.01
   );
 
@@ -240,17 +506,25 @@ app.post('/api/sales', (req, res) => {
     unmatchedPayment.matchedSaleId = newSale.id;
   }
 
-  database.sales.unshift(newSale);
-  saveDatabase();
-  io.emit('init_data', { sales: database.sales, payments: database.payments });
+  tenant.sales.unshift(newSale);
+  saveDatabase(tenant);
+  io.to(`tenant:${tenant.id}`).emit('init_data', {
+    tenantId: tenant.id,
+    businessName: tenant.name,
+    sales: tenant.sales,
+    payments: tenant.payments
+  });
 
   res.status(201).json({ success: true, sale: newSale });
 });
 
-// 3b. Convertir o vincular manualmente un pago capturado en una venta pagada
+// 3b. Vincular manualmente un pago capturado en una venta pagada
 app.post('/api/payments/:paymentId/link', (req, res) => {
+  const tenant = resolveTenant(req, true);
+  if (!tenant) return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
+
   const { paymentId } = req.params;
-  const payment = database.payments.find(p => p.id === paymentId);
+  const payment = tenant.payments.find(p => p.id === paymentId);
   if (!payment) {
     return res.status(404).json({ success: false, message: 'Pago no encontrado' });
   }
@@ -258,8 +532,7 @@ app.post('/api/payments/:paymentId/link', (req, res) => {
     return res.status(400).json({ success: false, message: 'Este pago ya está vinculado' });
   }
 
-  // Buscar si hay una venta pendiente del mismo monto, o si no, crear la venta pagada automáticamente
-  let targetSale = database.sales.find(
+  let targetSale = tenant.sales.find(
     s => s.status === 'PENDIENTE' && Math.abs(s.amount - payment.amount) < 0.01
   );
 
@@ -279,42 +552,28 @@ app.post('/api/payments/:paymentId/link', (req, res) => {
       createdAt: new Date().toISOString(),
       paidAt: new Date().toISOString()
     };
-    database.sales.unshift(targetSale);
+    tenant.sales.unshift(targetSale);
   }
 
   payment.matchedSaleId = targetSale.id;
-  saveDatabase();
-  io.emit('init_data', { sales: database.sales, payments: database.payments });
+  saveDatabase(tenant);
+  io.to(`tenant:${tenant.id}`).emit('init_data', {
+    tenantId: tenant.id,
+    businessName: tenant.name,
+    sales: tenant.sales,
+    payments: tenant.payments
+  });
 
   res.json({ success: true, sale: targetSale, payment });
 });
 
-// Clientes móviles conectados al Stream en Tiempo Real (SSE) para Celular de Cajera
-let sseClients = [];
-
-function notifySseClients(event, data) {
-  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  sseClients.forEach(client => {
-    try {
-      client.res.write(payload);
-    } catch (e) {
-      // Error escribiendo a cliente caído
-    }
-  });
-}
-
-// Heartbeat periódico (cada 25 segundos) para mantener vivo el túnel de Cloudflare y 4G/5G
-setInterval(() => {
-  const ping = `: keepalive\n\n`;
-  sseClients.forEach(client => {
-    try {
-      client.res.write(ping);
-    } catch (e) {}
-  });
-}, 25000);
-
-// Endpoint SSE: Stream de Pagos en Vivo para el APK de la Cajera
+// Endpoint SSE: Stream de Pagos en Vivo AISLADO por Negocio para el APK de la Cajera
 app.get('/api/payments/stream', (req, res) => {
+  const tenant = resolveTenant(req, true);
+  if (!tenant) {
+    return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
+  }
+
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
@@ -322,68 +581,298 @@ app.get('/api/payments/stream', (req, res) => {
     'Access-Control-Allow-Origin': '*'
   });
 
-  const clientId = `cajera-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-  const newClient = { id: clientId, res };
+  const clientId = `cajera-${tenant.id}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+  const newClient = { id: clientId, tenantId: tenant.id, res };
   sseClients.push(newClient);
-  console.log(`📱 [STREAM CAJERA] Terminal móvil conectada (ID: ${clientId}). Total conectados: ${sseClients.length}`);
 
-  // Enviar estado inicial inmediato al conectarse
+  const license = evaluateTenantLicense(tenant);
+  console.log(`📱 [STREAM CAJERA][${tenant.id}] Conectada (${clientId}). En sala: ${getConnectedCashiersCount(tenant.id)}`);
+
   res.write(`event: init\ndata: ${JSON.stringify({
     status: 'connected',
-    cajeraActive: database.cajeraActive !== false,
-    payments: database.payments.slice(0, 30)
+    tenantId: tenant.id,
+    businessName: tenant.name,
+    licenseValid: license.valid,
+    licenseMessage: license.message,
+    cajeraActive: tenant.cajeraActive !== false,
+    payments: license.valid ? tenant.payments.slice(0, 30) : []
   })}\n\n`);
+
+  if (!license.valid) {
+    res.write(`event: license_status\ndata: ${JSON.stringify({
+      active: false,
+      reason: license.reason,
+      message: license.message
+    })}\n\n`);
+  }
 
   req.on('close', () => {
     sseClients = sseClients.filter(c => c.id !== clientId);
-    console.log(`📱 [STREAM CAJERA] Terminal móvil desconectada (ID: ${clientId}). Restantes: ${sseClients.length}`);
+    console.log(`📱 [STREAM CAJERA][${tenant.id}] Desconectada (${clientId}). Restantes en sala: ${getConnectedCashiersCount(tenant.id)}`);
   });
 });
 
-// Endpoint: Consultar Estado de Turno / Día Libre de la Cajera
+// Estado de Turno / Día Libre de la Cajera (aislado por negocio)
 app.get('/api/caja/status', (req, res) => {
+  const tenant = resolveTenant(req, true);
+  if (!tenant) return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
   res.json({
     success: true,
-    cajeraActive: database.cajeraActive !== false
+    tenantId: tenant.id,
+    cajeraActive: tenant.cajeraActive !== false
   });
 });
 
-// Endpoint: Cambiar Estado de Turno / Día Libre (Tanto Dueño como Cajera pueden activarlo/desactivarlo)
 app.post('/api/caja/status', (req, res) => {
+  const tenant = resolveTenant(req, true);
+  if (!tenant) return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
+
   const { active } = req.body;
   if (typeof active === 'boolean') {
-    database.cajeraActive = active;
-    saveDatabase();
-    
-    // Notificar cambio a todos (Sockets web y celulares de Cajera)
-    io.emit('caja_status_changed', { cajeraActive: database.cajeraActive });
-    notifySseClients('caja_status_changed', { cajeraActive: database.cajeraActive });
-    
-    console.log(`🔔 [ESTADO CAJA] Modo Cajera cambiado a: ${database.cajeraActive ? 'ACTIVO (En Turno)' : 'DÍA LIBRE (Silenciado)'}`);
-    return res.json({ success: true, cajeraActive: database.cajeraActive });
+    tenant.cajeraActive = active;
+    saveDatabase(tenant);
+
+    io.to(`tenant:${tenant.id}`).emit('caja_status_changed', {
+      tenantId: tenant.id,
+      cajeraActive: tenant.cajeraActive
+    });
+    notifySseClients(tenant.id, 'caja_status_changed', {
+      tenantId: tenant.id,
+      cajeraActive: tenant.cajeraActive
+    });
+
+    console.log(`🔔 [${tenant.id}] Estado Cajera: ${tenant.cajeraActive ? 'ACTIVO (En Turno)' : 'DÍA LIBRE (Silenciado)'}`);
+    return res.json({ success: true, tenantId: tenant.id, cajeraActive: tenant.cajeraActive });
   }
   return res.status(400).json({ success: false, message: 'Parámetro active (boolean) requerido' });
 });
 
-// 4. Obtener pagos capturados
+// 4. Obtener pagos capturados del negocio
 app.get('/api/payments', (req, res) => {
-  res.json({ success: true, payments: database.payments, cajeraActive: database.cajeraActive !== false });
+  const tenant = resolveTenant(req, true);
+  if (!tenant) return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
+  res.json({
+    success: true,
+    tenantId: tenant.id,
+    businessName: tenant.name,
+    payments: tenant.payments,
+    cajeraActive: tenant.cajeraActive !== false
+  });
 });
 
-// 5. Estado de salud del servicio e IPs locales + URL Remota 4G/5G
+// 5. Estado de salud del servicio e info de negocio para QR
 app.get('/api/health', (req, res) => {
+  const tenant = resolveTenant(req, true);
+  const license = evaluateTenantLicense(tenant);
   res.json({
     status: 'ok',
     blascodePos: true,
+    multiTenant: true,
+    tenantId: tenant ? tenant.id : DEFAULT_TENANT_ID,
+    businessName: tenant ? tenant.name : 'BlasCode POS',
+    licenseValid: license.valid,
     systemTime: new Date().toISOString(),
-    apiSecretToken: API_SECRET_TOKEN,
+    apiSecretToken: tenant ? tenant.apiKey : API_SECRET_TOKEN,
     port: PORT,
     localIPs: getLocalIPs(),
     publicTunnelUrl: publicTunnelUrl ? `${publicTunnelUrl}/api/webhook/payment` : null
   });
 });
 
-// 5b. Baliza UDP de Autodescubrimiento en Red Local (Permite que el APK encuentre a la PC automáticamente aunque cambie la IP)
+// =========================================================================
+// API SUPER-ADMIN (PANEL MAESTRO DE ROBERTO BLAS)
+// =========================================================================
+app.post('/api/admin/login', (req, res) => {
+  const { key } = req.body || {};
+  if (key && key.toString().trim() === SUPER_ADMIN_KEY) {
+    return res.json({ success: true, message: 'Autenticado como Super-Admin BlasCode' });
+  }
+  return res.status(401).json({ success: false, message: 'Clave Maestra incorrecta' });
+});
+
+app.get('/api/admin/overview', verifySuperAdmin, (req, res) => {
+  const todayPeru = getPeruDateString();
+  const tenantsList = Object.values(database.tenants).map(t => {
+    const license = evaluateTenantLicense(t);
+    const todayPayments = (t.payments || []).filter(p => {
+      if (!p.receivedAt) return false;
+      const pDate = new Date(new Date(p.receivedAt).getTime() - 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      return pDate === todayPeru;
+    });
+    const todayTotal = todayPayments.reduce((acc, p) => acc + (parseFloat(p.amount) || 0), 0);
+
+    return {
+      id: t.id,
+      name: t.name,
+      ownerName: t.ownerName || '',
+      phone: t.phone || '',
+      apiKey: t.apiKey,
+      adminPin: t.adminPin || ADMIN_PIN,
+      active: t.active,
+      expiresAt: t.expiresAt || '',
+      suspendMessage: t.suspendMessage || '',
+      licenseValid: license.valid,
+      licenseReason: license.reason,
+      cajeraActive: t.cajeraActive !== false,
+      connectedCashiers: getConnectedCashiersCount(t.id),
+      totalPayments: (t.payments || []).length,
+      todayCount: todayPayments.length,
+      todayTotal: Number(todayTotal.toFixed(2)),
+      lastPaymentAt: t.lastPaymentAt || null,
+      createdAt: t.createdAt
+    };
+  });
+
+  res.json({
+    success: true,
+    serverTime: new Date().toISOString(),
+    todayPeru,
+    defaultTenantId: DEFAULT_TENANT_ID,
+    totalCashiersOnline: sseClients.length,
+    dbStatus: getDbStatus(),
+    appRelease: database.appRelease,
+    tenants: tenantsList
+  });
+});
+
+app.post('/api/admin/tenants', verifySuperAdmin, (req, res) => {
+  const { id, name, ownerName, phone, apiKey, adminPin, expiresAt, suspendMessage } = req.body || {};
+
+  if (!name || !name.trim()) {
+    return res.status(400).json({ success: false, message: 'El nombre del negocio es obligatorio.' });
+  }
+
+  let tenantId = normalizeTenantId(id);
+  if (!tenantId) {
+    const prefix = name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 8) || 'TIENDA';
+    const nextNum = Object.keys(database.tenants).length + 1;
+    tenantId = `${prefix}-${String(nextNum).padStart(2, '0')}`;
+  }
+
+  if (database.tenants[tenantId]) {
+    return res.status(409).json({ success: false, message: `Ya existe un negocio con el código ${tenantId}.` });
+  }
+
+  const generatedKey = (apiKey && apiKey.trim())
+    ? apiKey.trim()
+    : `BLASCODE_${tenantId}_${Math.floor(1000 + Math.random() * 9000)}`;
+
+  const tenant = createDefaultTenantRecord(
+    tenantId,
+    name.trim(),
+    (ownerName || name).trim(),
+    generatedKey
+  );
+  tenant.phone = (phone || '').trim();
+  tenant.adminPin = (adminPin && adminPin.trim()) ? adminPin.trim() : ADMIN_PIN;
+  tenant.expiresAt = (expiresAt && expiresAt.trim()) ? expiresAt.trim() : getPeruDateString(30);
+  if (suspendMessage && suspendMessage.trim()) {
+    tenant.suspendMessage = suspendMessage.trim();
+  }
+
+  database.tenants[tenantId] = tenant;
+  saveDatabase(tenant);
+  console.log(`🏪 [SUPER-ADMIN] Nuevo negocio creado: ${tenantId} (${tenant.name})`);
+  res.status(201).json({ success: true, tenant });
+});
+
+app.put('/api/admin/tenants/:id', verifySuperAdmin, (req, res) => {
+  const tenantId = normalizeTenantId(req.params.id);
+  const tenant = database.tenants[tenantId];
+  if (!tenant) {
+    return res.status(404).json({ success: false, message: 'Negocio no encontrado.' });
+  }
+
+  const { name, ownerName, phone, apiKey, adminPin, active, expiresAt, suspendMessage, addDays } = req.body || {};
+
+  if (typeof name === 'string' && name.trim()) tenant.name = name.trim();
+  if (typeof ownerName === 'string') tenant.ownerName = ownerName.trim();
+  if (typeof phone === 'string') tenant.phone = phone.trim();
+  if (typeof apiKey === 'string' && apiKey.trim()) tenant.apiKey = apiKey.trim();
+  if (typeof adminPin === 'string' && adminPin.trim()) tenant.adminPin = adminPin.trim();
+  if (typeof active === 'boolean') tenant.active = active;
+  if (typeof expiresAt === 'string') tenant.expiresAt = expiresAt.trim();
+  if (typeof suspendMessage === 'string' && suspendMessage.trim()) tenant.suspendMessage = suspendMessage.trim();
+
+  // Botón rápido "+30 días" de renovación mensual
+  if (typeof addDays === 'number' && addDays > 0) {
+    const todayPeru = getPeruDateString();
+    const baseDateStr = (tenant.expiresAt && tenant.expiresAt >= todayPeru) ? tenant.expiresAt : todayPeru;
+    const baseDate = new Date(`${baseDateStr}T12:00:00Z`);
+    baseDate.setUTCDate(baseDate.getUTCDate() + addDays);
+    tenant.expiresAt = baseDate.toISOString().slice(0, 10);
+    tenant.active = true;
+  }
+
+  saveDatabase(tenant);
+
+  // Notificar en tiempo real a las cajeras de ese negocio si cambió su estado de licencia
+  const license = evaluateTenantLicense(tenant);
+  notifySseClients(tenant.id, 'license_status', {
+    active: license.valid,
+    reason: license.reason,
+    message: license.message,
+    expiresAt: tenant.expiresAt
+  });
+  io.to(`tenant:${tenant.id}`).emit('license_status', {
+    active: license.valid,
+    reason: license.reason,
+    message: license.message,
+    expiresAt: tenant.expiresAt
+  });
+
+  console.log(`🔧 [SUPER-ADMIN] Negocio actualizado: ${tenant.id} | Activo: ${tenant.active} | Vence: ${tenant.expiresAt}`);
+  res.json({ success: true, tenant, licenseValid: license.valid });
+});
+
+app.delete('/api/admin/tenants/:id', verifySuperAdmin, (req, res) => {
+  const tenantId = normalizeTenantId(req.params.id);
+  if (tenantId === DEFAULT_TENANT_ID) {
+    return res.status(400).json({ success: false, message: 'No se puede eliminar el negocio principal por defecto.' });
+  }
+  if (!database.tenants[tenantId]) {
+    return res.status(404).json({ success: false, message: 'Negocio no encontrado.' });
+  }
+  delete database.tenants[tenantId];
+  deleteTenantFromDb(tenantId);
+  saveDatabase();
+  console.log(`🗑️ [SUPER-ADMIN] Negocio eliminado: ${tenantId}`);
+  res.json({ success: true, message: `Negocio ${tenantId} eliminado correctamente.` });
+});
+
+// Actualizar metadatos de versión OTA del APK desde el Panel Super-Admin
+app.put('/api/admin/app-release', verifySuperAdmin, (req, res) => {
+  const { versionCode, versionName, apkUrl, notes, mandatory } = req.body || {};
+  if (!database.appRelease) database.appRelease = {};
+
+  if (versionCode !== undefined && !isNaN(parseInt(versionCode, 10))) {
+    database.appRelease.versionCode = parseInt(versionCode, 10);
+  }
+  if (typeof versionName === 'string' && versionName.trim()) {
+    database.appRelease.versionName = versionName.trim();
+  }
+  if (typeof apkUrl === 'string' && apkUrl.trim()) {
+    database.appRelease.apkUrl = apkUrl.trim();
+  }
+  if (typeof notes === 'string') {
+    database.appRelease.notes = notes.trim();
+  }
+  if (typeof mandatory === 'boolean') {
+    database.appRelease.mandatory = mandatory;
+  }
+  database.appRelease.updatedAt = new Date().toISOString();
+  saveDatabase(null, true);
+
+  console.log(`🚀 [OTA] Nueva versión publicada: v${database.appRelease.versionName} (code ${database.appRelease.versionCode})`);
+  res.json({ success: true, appRelease: database.appRelease });
+});
+
+// 5b. Baliza UDP de Autodescubrimiento en Red Local
 function startUdpDiscoveryBeacon() {
   try {
     const dgram = require('dgram');
@@ -412,7 +901,7 @@ function startUdpDiscoveryBeacon() {
   } catch (e) {}
 }
 
-// 6. Descargar directamente el APK desde el navegador web
+// 6. Descargar directamente el APK desde el navegador web o desde el Auto-Actualizador OTA
 app.get('/descargar-apk', (req, res) => {
   const apkPath = path.join(__dirname, 'public', 'Lector-Yape-Plin-POS.apk');
   if (fs.existsSync(apkPath)) {
@@ -422,11 +911,15 @@ app.get('/descargar-apk', (req, res) => {
   }
 });
 
-// Endpoint para Limpiar Pantalla / Cierre de Turno Protegido con PIN
+// Endpoint para Limpiar Pantalla / Cierre de Turno Protegido con PIN (aislado por negocio)
 app.post('/api/reset', (req, res) => {
-  const { mode, pin } = req.body || {};
+  const tenant = resolveTenant(req, true);
+  if (!tenant) return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
 
-  if (!pin || pin.toString().trim() !== ADMIN_PIN) {
+  const { mode, pin } = req.body || {};
+  const expectedPin = tenant.adminPin || ADMIN_PIN;
+
+  if (!pin || pin.toString().trim() !== expectedPin) {
     return res.status(401).json({
       success: false,
       message: 'PIN de seguridad incorrecto. No autorizado para borrar ventas.'
@@ -434,41 +927,71 @@ app.post('/api/reset', (req, res) => {
   }
 
   if (mode === 'paid_only') {
-    database.sales = database.sales.filter(s => s.status !== 'PAGADO');
+    tenant.sales = tenant.sales.filter(s => s.status !== 'PAGADO');
   } else {
-    database.sales = [];
-    database.payments = [];
+    tenant.sales = [];
+    tenant.payments = [];
   }
-  saveDatabase();
-  io.emit('init_data', { sales: database.sales, payments: database.payments });
-  console.log(`🧹 [RESET] Pantalla reiniciada con PIN correcto (Modo: ${mode || 'all'}).`);
+  saveDatabase(tenant);
+  io.to(`tenant:${tenant.id}`).emit('init_data', {
+    tenantId: tenant.id,
+    businessName: tenant.name,
+    sales: tenant.sales,
+    payments: tenant.payments
+  });
+  console.log(`🧹 [RESET][${tenant.id}] Pantalla reiniciada con PIN correcto (Modo: ${mode || 'all'}).`);
   res.json({ success: true, message: 'Pantalla reiniciada correctamente' });
 });
 
-// WebSockets Connection Event
+// WebSockets Connection Event (Aislado por sala de negocio)
 io.on('connection', (socket) => {
-  console.log(`[WEBSOCKET] Cliente conectado: ${socket.id}`);
-  socket.emit('init_data', { sales: database.sales, payments: database.payments });
+  const rawTenant = socket.handshake.query && socket.handshake.query.tenant;
+  const cleanId = normalizeTenantId(rawTenant);
+  const tenant = (cleanId && database.tenants[cleanId])
+    ? database.tenants[cleanId]
+    : (database.tenants[DEFAULT_TENANT_ID] || Object.values(database.tenants)[0]);
+
+  if (!tenant) {
+    socket.disconnect();
+    return;
+  }
+
+  socket.join(`tenant:${tenant.id}`);
+  console.log(`[WEBSOCKET][${tenant.id}] Panel web conectado: ${socket.id}`);
+
+  socket.emit('init_data', {
+    tenantId: tenant.id,
+    businessName: tenant.name,
+    sales: tenant.sales,
+    payments: tenant.payments
+  });
+
   if (publicTunnelUrl) {
     socket.emit('tunnel_ready', `${publicTunnelUrl}/api/webhook/payment`);
   }
-  
+
   socket.on('disconnect', () => {
-    console.log(`[WEBSOCKET] Cliente desconectado: ${socket.id}`);
+    console.log(`[WEBSOCKET][${tenant.id}] Panel web desconectado: ${socket.id}`);
   });
 });
 
-server.listen(PORT, async () => {
-  console.log(`=======================================================`);
-  console.log(`🚀 Servidor de Ventas & Webhook Yape/Plin iniciado`);
-  console.log(`📍 URL Local (Wi-Fi): http://localhost:${PORT}`);
-  console.log(`🔑 Token de Seguridad Webhook: ${API_SECRET_TOKEN}`);
-  console.log(`=======================================================`);
+(async () => {
+  await initCloudDb(database);
 
-  // Iniciar túnel seguro Cloudflare para conexión 4G/5G y radar de autodescubrimiento Wi-Fi
-  startUdpDiscoveryBeacon();
-  startCloudflareTunnel();
-});
+  server.listen(PORT, async () => {
+    const dbInfo = getDbStatus();
+    console.log(`=======================================================`);
+    console.log(`🚀 BlasCode POS Multi-Negocio v2.0 iniciado`);
+    console.log(`📍 Panel POS Local: http://localhost:${PORT}`);
+    console.log(`👑 Panel Super-Admin: http://localhost:${PORT}/admin`);
+    console.log(`💾 Base de Datos: ${dbInfo.mode === 'postgresql' && dbInfo.connected ? 'PostgreSQL Nube (Persistente)' : 'Archivo Local (database.json)'}`);
+    console.log(`🏪 Negocios activos: ${Object.keys(database.tenants).join(', ')}`);
+    console.log(`=======================================================`);
+
+    startUdpDiscoveryBeacon();
+    startCloudflareTunnel();
+  });
+})();
 
 let cloudflaredProc = null;
 let tunnelRetryTimer = null;
@@ -483,11 +1006,10 @@ function startCloudflareTunnel() {
   const binaryPath = possiblePaths.find(p => fs.existsSync(p));
 
   if (!binaryPath) {
-    console.log('⚠️ cloudflared.exe no encontrado en la carpeta del aplicativo.');
+    console.log('⚠️ cloudflared.exe no encontrado (normal en nube Render).');
     return;
   }
 
-  // Si ya hay un proceso previo, detenerlo limpiamente antes de reiniciar
   if (cloudflaredProc) {
     try { cloudflaredProc.kill(); } catch (e) {}
     cloudflaredProc = null;
@@ -530,7 +1052,6 @@ function startCloudflareTunnel() {
       publicTunnelUrl = null;
       io.emit('tunnel_closed');
 
-      // Reintento automático infinito con backoff
       if (!tunnelRetryTimer) {
         tunnelRetryTimer = setTimeout(() => {
           tunnelRetryTimer = null;

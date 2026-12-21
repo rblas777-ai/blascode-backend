@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BlasCode POS — Panel Maestro Super-Admin</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    body { background: #f1f5f9; font-family: 'Segoe UI', system-ui, sans-serif; color: #0f172a; }
+    .topbar { background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%); }
+    .kpi-card { border: none; border-radius: 14px; box-shadow: 0 4px 14px rgba(15,23,42,0.06); }
+    .card-panel { border: none; border-radius: 16px; box-shadow: 0 4px 16px rgba(15,23,42,0.06); }
+    .badge-code { background: #e0f2fe; color: #0369a1; font-family: monospace; font-size: 0.9rem; padding: 5px 10px; border-radius: 8px; font-weight: 700; }
+    .login-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); }
+    .login-card { max-width: 420px; width: 100%; border-radius: 18px; border: none; }
+    .status-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+  </style>
+</head>
+<body>
+
+<!-- PANTALLA DE ACCESO SUPER-ADMIN -->
+<div id="loginScreen" class="login-screen p-3">
+  <div class="card login-card shadow-lg p-4">
+    <div class="text-center mb-4">
+      <img src="/logo_blascode.png" alt="BlasCode" height="54" class="mb-2 rounded">
+      <h4 class="fw-bold mb-1">Panel Maestro BlasCode</h4>
+      <p class="text-muted small mb-0">Administración Multi-Negocio, Licencias y Actualizaciones</p>
+    </div>
+    <form id="loginForm">
+      <div class="mb-3">
+        <label class="form-label fw-semibold small">Clave Maestra Super-Admin</label>
+        <input type="password" id="adminKeyInput" class="form-control form-control-lg text-center" placeholder="Ingresa tu clave maestra" required>
+      </div>
+      <div id="loginError" class="alert alert-danger py-2 small d-none"></div>
+      <button type="submit" class="btn btn-primary btn-lg w-100 fw-bold">
+        <i class="fa-solid fa-lock-open me-2"></i> Ingresar al Panel Maestro
+      </button>
+    </form>
+  </div>
+</div>
+
+<!-- DASHBOARD SUPER-ADMIN -->
+<div id="adminDashboard" class="d-none">
+  <nav class="navbar navbar-dark topbar mb-4 py-3">
+    <div class="container-fluid px-4">
+      <a class="navbar-brand fw-bold d-flex align-items-center" href="#">
+        <img src="/logo_blascode.png" alt="BlasCode" height="36" class="me-3 rounded bg-white p-1">
+        <div>
+          <div class="lh-1">BlasCode POS — Super-Admin</div>
+          <small class="text-info fw-normal" style="font-size: 0.75rem;">Control Multi-Negocio &amp; Licencias en la Nube</small>
+        </div>
+      </a>
+      <div class="d-flex align-items-center gap-2">
+        <span id="dbStatusBadge" class="badge bg-secondary py-2 px-3">DB: Verificando...</span>
+        <button class="btn btn-success btn-sm fw-bold" onclick="openCreateModal()">
+          <i class="fa-solid fa-plus me-1"></i> Nuevo Negocio
+        </button>
+        <button class="btn btn-outline-light btn-sm" onclick="loadOverview()">
+          <i class="fa-solid fa-rotate"></i>
+        </button>
+        <button class="btn btn-outline-warning btn-sm" onclick="logout()">
+          <i class="fa-solid fa-right-from-bracket me-1"></i> Salir
+        </button>
+      </div>
+    </div>
+  </nav>
+
+  <div class="container-fluid px-4 pb-5">
+    <!-- KPIs -->
+    <div class="row g-3 mb-4">
+      <div class="col-6 col-lg-3">
+        <div class="card kpi-card p-3">
+          <div class="text-muted small fw-semibold">Total Negocios</div>
+          <div class="fs-2 fw-bold text-primary" id="kpiTotal">0</div>
+        </div>
+      </div>
+      <div class="col-6 col-lg-3">
+        <div class="card kpi-card p-3">
+          <div class="text-muted small fw-semibold">Licencias Activas</div>
+          <div class="fs-2 fw-bold text-success" id="kpiActive">0</div>
+        </div>
+      </div>
+      <div class="col-6 col-lg-3">
+        <div class="card kpi-card p-3">
+          <div class="text-muted small fw-semibold">Suspendidos / Vencidos</div>
+          <div class="fs-2 fw-bold text-danger" id="kpiSuspended">0</div>
+        </div>
+      </div>
+      <div class="col-6 col-lg-3">
+        <div class="card kpi-card p-3">
+          <div class="text-muted small fw-semibold">Cajeras Conectadas Ahora</div>
+          <div class="fs-2 fw-bold text-info" id="kpiCashiers">0</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TABLA DE NEGOCIOS -->
+    <div class="card card-panel mb-4">
+      <div class="card-header bg-white py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <h5 class="mb-0 fw-bold"><i class="fa-solid fa-store text-primary me-2"></i> Clientes / Negocios Registrados</h5>
+        <input type="text" id="searchTenant" class="form-control form-control-sm" style="max-width: 260px;" placeholder="Buscar negocio o código..." oninput="renderTenants()">
+      </div>
+      <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+          <thead class="table-light">
+            <tr>
+              <th>Código</th>
+              <th>Negocio / Dueño</th>
+              <th>Licencia &amp; Vencimiento</th>
+              <th>Cajeras En Vivo</th>
+              <th>Cobros Hoy</th>
+              <th class="text-end">Acciones Rápidas</th>
+            </tr>
+          </thead>
+          <tbody id="tenantsTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- PANEL OTA (AUTO-ACTUALIZADOR APK) -->
+    <div class="card card-panel">
+      <div class="card-header bg-white py-3">
+        <h5 class="mb-0 fw-bold"><i class="fa-brands fa-android text-success me-2"></i> Actualización Remota del APK desde la Nube (OTA)</h5>
+      </div>
+      <div class="card-body">
+        <p class="small text-muted mb-3">
+          Cada vez que subas una nueva versión del APK (en GitHub Releases o en <code>/descargar-apk</code>), aumenta el <strong>Código de Versión</strong> aquí y todos los celulares de tus clientes recibirán automáticamente el aviso de actualización al abrir la app.
+        </p>
+        <form id="otaForm" class="row g-3">
+          <div class="col-md-2">
+            <label class="form-label small fw-semibold">Version Code (entero)</label>
+            <input type="number" id="otaVersionCode" class="form-control" min="1" required>
+          </div>
+          <div class="col-md-2">
+            <label class="form-label small fw-semibold">Versión Visible</label>
+            <input type="text" id="otaVersionName" class="form-control" placeholder="2.0.0" required>
+          </div>
+          <div class="col-md-5">
+            <label class="form-label small fw-semibold">URL de Descarga del APK</label>
+            <input type="text" id="otaApkUrl" class="form-control" placeholder="/descargar-apk o https://github.com/..." required>
+          </div>
+          <div class="col-md-3 d-flex align-items-end">
+            <div class="form-check form-switch mb-2">
+              <input class="form-check-input" type="checkbox" id="otaMandatory">
+              <label class="form-check-label small fw-semibold" for="otaMandatory">Actualización Obligatoria</label>
+            </div>
+          </div>
+          <div class="col-md-9">
+            <label class="form-label small fw-semibold">Notas de la Versión (lo que verá el cliente)</label>
+            <input type="text" id="otaNotes" class="form-control" placeholder="Ej. Mejoras en alertas de voz y soporte Plin">
+          </div>
+          <div class="col-md-3 d-flex align-items-end">
+            <button type="submit" class="btn btn-success w-100 fw-bold">
+              <i class="fa-solid fa-cloud-arrow-up me-1"></i> Publicar Versión OTA
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL CREAR / EDITAR NEGOCIO -->
+<div class="modal fade" id="tenantModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title fw-bold" id="tenantModalTitle">Nuevo Negocio</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <form id="tenantForm">
+        <div class="modal-body">
+          <input type="hidden" id="editMode" value="create">
+          <div class="mb-3">
+            <label class="form-label small fw-semibold">Código de Negocio (ID único, ej: BODEGA-03)</label>
+            <input type="text" id="fTenantId" class="form-control text-uppercase" placeholder="Déjalo vacío para generar automático">
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold">Nombre del Negocio *</label>
+            <input type="text" id="fName" class="form-control" placeholder="Ej. Bodega San José" required>
+          </div>
+          <div class="row g-2 mb-3">
+            <div class="col-6">
+              <label class="form-label small fw-semibold">Nombre del Dueño</label>
+              <input type="text" id="fOwnerName" class="form-control" placeholder="Ej. José Pérez">
+            </div>
+            <div class="col-6">
+              <label class="form-label small fw-semibold">WhatsApp / Teléfono</label>
+              <input type="text" id="fPhone" class="form-control" placeholder="999888777">
+            </div>
+          </div>
+          <div class="row g-2 mb-3">
+            <div class="col-7">
+              <label class="form-label small fw-semibold">Clave Secreta (X-Api-Key)</label>
+              <input type="text" id="fApiKey" class="form-control" placeholder="Auto si se deja vacío">
+            </div>
+            <div class="col-5">
+              <label class="form-label small fw-semibold">PIN Admin (4 dígitos)</label>
+              <input type="text" id="fAdminPin" class="form-control" value="2021">
+            </div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold">Fecha de Vencimiento de Licencia</label>
+            <input type="date" id="fExpiresAt" class="form-control">
+          </div>
+          <div class="mb-2">
+            <label class="form-label small fw-semibold">Mensaje si se suspende o vence</label>
+            <textarea id="fSuspendMsg" class="form-control" rows="2">Tu suscripción BlasCode POS se encuentra vencida o suspendida. Contacta a soporte BlasCode (+51 940 787 433).</textarea>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+          <button type="submit" class="btn btn-primary fw-bold">Guardar Negocio</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL QR Y ACCESOS DEL NEGOCIO -->
+<div class="modal fade" id="accessModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header bg-dark text-white">
+        <h5 class="modal-title fw-bold"><i class="fa-solid fa-qrcode me-2"></i> Accesos y QR — <span id="accTitle"></span></h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body text-center">
+        <div id="accQrBox" class="d-inline-block p-3 bg-white border rounded shadow-sm mb-3"></div>
+        <p class="small text-muted mb-2">Escanea este QR desde el APK BlasCode POS o copia los datos para WhatsApp:</p>
+        <textarea id="accSummaryText" class="form-control form-control-sm font-monospace mb-3" rows="7" readonly></textarea>
+        <button class="btn btn-success w-100 fw-bold" onclick="copyAccessText()">
+          <i class="fa-regular fa-copy me-1"></i> Copiar Accesos para WhatsApp
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+  let superAdminKey = sessionStorage.getItem('blascode_super_admin_key') || '';
+  let allTenants = [];
+  let tenantModalInstance = null;
+  let accessModalInstance = null;
+
+  document.addEventListener('DOMContentLoaded', () => {
+    tenantModalInstance = new bootstrap.Modal(document.getElementById('tenantModal'));
+    accessModalInstance = new bootstrap.Modal(document.getElementById('accessModal'));
+
+    if (superAdminKey) {
+      verifyAndEnter(superAdminKey);
+    }
+  });
+
+  document.getElementById('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const key = document.getElementById('adminKeyInput').value.trim();
+    await verifyAndEnter(key);
+  });
+
+  async function verifyAndEnter(key) {
+    const errEl = document.getElementById('loginError');
+    errEl.classList.add('d-none');
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        superAdminKey = key;
+        sessionStorage.setItem('blascode_super_admin_key', key);
+        document.getElementById('loginScreen').classList.add('d-none');
+        document.getElementById('adminDashboard').classList.remove('d-none');
+        loadOverview();
+      } else {
+        sessionStorage.removeItem('blascode_super_admin_key');
+        errEl.textContent = data.message || 'Clave incorrecta';
+        errEl.classList.remove('d-none');
+      }
+    } catch (err) {
+      errEl.textContent = 'Error conectando con el servidor.';
+      errEl.classList.remove('d-none');
+    }
+  }
+
+  function logout() {
+    sessionStorage.removeItem('blascode_super_admin_key');
+    superAdminKey = '';
+    location.reload();
+  }
+
+  async function loadOverview() {
+    try {
+      const res = await fetch('/api/admin/overview', {
+        headers: { 'X-Super-Admin-Key': superAdminKey }
+      });
+      if (res.status === 401) { logout(); return; }
+      const data = await res.json();
+      if (!data.success) return;
+
+      allTenants = data.tenants || [];
+      document.getElementById('kpiTotal').textContent = allTenants.length;
+      document.getElementById('kpiActive').textContent = allTenants.filter(t => t.licenseValid).length;
+      document.getElementById('kpiSuspended').textContent = allTenants.filter(t => !t.licenseValid).length;
+      document.getElementById('kpiCashiers').textContent = data.totalCashiersOnline || 0;
+
+      const dbBadge = document.getElementById('dbStatusBadge');
+      if (dbBadge && data.dbStatus) {
+        if (data.dbStatus.mode === 'postgresql' && data.dbStatus.connected) {
+          dbBadge.className = 'badge bg-success py-2 px-3';
+          dbBadge.innerHTML = '<i class="fa-solid fa-database me-1"></i> PostgreSQL Nube Activo';
+        } else if (data.dbStatus.mode === 'postgresql' && !data.dbStatus.connected) {
+          dbBadge.className = 'badge bg-danger py-2 px-3';
+          dbBadge.innerHTML = '<i class="fa-solid fa-triangle-exclamation me-1"></i> Error PostgreSQL';
+        } else {
+          dbBadge.className = 'badge bg-warning text-dark py-2 px-3';
+          dbBadge.innerHTML = '<i class="fa-solid fa-hard-drive me-1"></i> Modo Local (JSON)';
+        }
+      }
+
+      if (data.appRelease) {
+        document.getElementById('otaVersionCode').value = data.appRelease.versionCode || 3;
+        document.getElementById('otaVersionName').value = data.appRelease.versionName || '2.0.0';
+        document.getElementById('otaApkUrl').value = data.appRelease.apkUrl || '/descargar-apk';
+        document.getElementById('otaNotes').value = data.appRelease.notes || '';
+        document.getElementById('otaMandatory').checked = Boolean(data.appRelease.mandatory);
+      }
+
+      renderTenants();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  function renderTenants() {
+    const q = (document.getElementById('searchTenant').value || '').toLowerCase();
+    const filtered = allTenants.filter(t =>
+      t.id.toLowerCase().includes(q) ||
+      t.name.toLowerCase().includes(q) ||
+      (t.ownerName || '').toLowerCase().includes(q)
+    );
+
+    const tbody = document.getElementById('tenantsTableBody');
+    if (filtered.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">No se encontraron negocios.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = filtered.map(t => {
+      let statusBadge = '<span class="badge bg-success">ACTIVA</span>';
+      if (!t.active) statusBadge = '<span class="badge bg-danger">SUSPENDIDA</span>';
+      else if (!t.licenseValid) statusBadge = '<span class="badge bg-warning text-dark">VENCIDA</span>';
+
+      const toggleBtn = t.active
+        ? `<button class="btn btn-outline-danger btn-sm" title="Suspender servicio" onclick="toggleTenant('${t.id}', false)"><i class="fa-solid fa-ban"></i></button>`
+        : `<button class="btn btn-success btn-sm" title="Reactivar servicio" onclick="toggleTenant('${t.id}', true)"><i class="fa-solid fa-check"></i></button>`;
+
+      const cashierBadge = t.connectedCashiers > 0
+        ? `<span class="badge bg-info text-dark"><span class="status-dot bg-success"></span>${t.connectedCashiers} en línea</span>`
+        : `<span class="text-muted small">0 conectadas</span>`;
+
+      return `
+        <tr>
+          <td><span class="badge-code">${t.id}</span></td>
+          <td>
+            <div class="fw-bold">${escapeHtml(t.name)}</div>
+            <div class="small text-muted">${escapeHtml(t.ownerName || '')} ${t.phone ? '• ' + escapeHtml(t.phone) : ''}</div>
+          </td>
+          <td>
+            ${statusBadge}
+            <div class="small text-muted mt-1">Vence: <strong>${t.expiresAt || 'Sin límite'}</strong></div>
+          </td>
+          <td>${cashierBadge}</td>
+          <td>
+            <div class="fw-bold text-success">S/ ${(t.todayTotal || 0).toFixed(2)}</div>
+            <div class="small text-muted">${t.todayCount || 0} pagos hoy</div>
+          </td>
+          <td class="text-end">
+            <div class="btn-group btn-group-sm">
+              <button class="btn btn-outline-success" title="Renovar +30 días" onclick="renewTenant('${t.id}')">+30d</button>
+              ${toggleBtn}
+              <button class="btn btn-outline-primary" title="Ver QR y Accesos" onclick="openAccessModal('${t.id}')"><i class="fa-solid fa-qrcode"></i></button>
+              <a class="btn btn-outline-dark" title="Abrir Panel POS del cliente" href="/?tenant=${encodeURIComponent(t.id)}" target="_blank"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>
+              <button class="btn btn-outline-secondary" title="Editar negocio" onclick="openEditModal('${t.id}')"><i class="fa-solid fa-pen"></i></button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function escapeHtml(str) {
+    return String(str || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+  }
+
+  function openCreateModal() {
+    document.getElementById('editMode').value = 'create';
+    document.getElementById('tenantModalTitle').textContent = 'Registrar Nuevo Negocio';
+    document.getElementById('fTenantId').value = '';
+    document.getElementById('fTenantId').disabled = false;
+    document.getElementById('fName').value = '';
+    document.getElementById('fOwnerName').value = '';
+    document.getElementById('fPhone').value = '';
+    document.getElementById('fApiKey').value = '';
+    document.getElementById('fAdminPin').value = '2021';
+    const nextMonth = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    document.getElementById('fExpiresAt').value = nextMonth;
+    document.getElementById('fSuspendMsg').value = 'Tu suscripción BlasCode POS se encuentra vencida o suspendida. Contacta a soporte BlasCode (+51 940 787 433).';
+    tenantModalInstance.show();
+  }
+
+  function openEditModal(id) {
+    const t = allTenants.find(x => x.id === id);
+    if (!t) return;
+    document.getElementById('editMode').value = 'edit';
+    document.getElementById('tenantModalTitle').textContent = `Editar Negocio: ${t.id}`;
+    document.getElementById('fTenantId').value = t.id;
+    document.getElementById('fTenantId').disabled = true;
+    document.getElementById('fName').value = t.name || '';
+    document.getElementById('fOwnerName').value = t.ownerName || '';
+    document.getElementById('fPhone').value = t.phone || '';
+    document.getElementById('fApiKey').value = t.apiKey || '';
+    document.getElementById('fAdminPin').value = t.adminPin || '2021';
+    document.getElementById('fExpiresAt').value = t.expiresAt || '';
+    document.getElementById('fSuspendMsg').value = t.suspendMessage || '';
+    tenantModalInstance.show();
+  }
+
+  document.getElementById('tenantForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const mode = document.getElementById('editMode').value;
+    const id = document.getElementById('fTenantId').value.trim();
+    const payload = {
+      id,
+      name: document.getElementById('fName').value.trim(),
+      ownerName: document.getElementById('fOwnerName').value.trim(),
+      phone: document.getElementById('fPhone').value.trim(),
+      apiKey: document.getElementById('fApiKey').value.trim(),
+      adminPin: document.getElementById('fAdminPin').value.trim(),
+      expiresAt: document.getElementById('fExpiresAt').value.trim(),
+      suspendMessage: document.getElementById('fSuspendMsg').value.trim()
+    };
+
+    const url = mode === 'create' ? '/api/admin/tenants' : `/api/admin/tenants/${encodeURIComponent(id)}`;
+    const method = mode === 'create' ? 'POST' : 'PUT';
+
+    const res = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'X-Super-Admin-Key': superAdminKey },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      tenantModalInstance.hide();
+      loadOverview();
+    } else {
+      alert(data.message || 'Error guardando negocio');
+    }
+  });
+
+  async function toggleTenant(id, active) {
+    const actionLabel = active ? 'REACTIVAR' : 'SUSPENDER';
+    if (!confirm(`¿Seguro que deseas ${actionLabel} el servicio del negocio ${id}?`)) return;
+    await fetch(`/api/admin/tenants/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Super-Admin-Key': superAdminKey },
+      body: JSON.stringify({ active })
+    });
+    loadOverview();
+  }
+
+  async function renewTenant(id) {
+    if (!confirm(`¿Renovar +30 días y activar licencia del negocio ${id}?`)) return;
+    await fetch(`/api/admin/tenants/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Super-Admin-Key': superAdminKey },
+      body: JSON.stringify({ addDays: 30 })
+    });
+    loadOverview();
+  }
+
+  function openAccessModal(id) {
+    const t = allTenants.find(x => x.id === id);
+    if (!t) return;
+    const origin = window.location.origin;
+    const remoteWebhook = `${origin}/api/webhook/payment`;
+    const panelUrl = `${origin}/?tenant=${encodeURIComponent(t.id)}`;
+    const deepLink = `blascode://config?remoteUrl=${encodeURIComponent(remoteWebhook)}&apiKey=${encodeURIComponent(t.apiKey)}&tenant=${encodeURIComponent(t.id)}`;
+
+    document.getElementById('accTitle').textContent = t.name;
+    const qrBox = document.getElementById('accQrBox');
+    qrBox.innerHTML = '';
+    new QRCode(qrBox, { text: deepLink, width: 190, height: 190 });
+
+    document.getElementById('accSummaryText').value =
+`🏪 ACCESOS BLASCODE POS — ${t.name}
+• Código de Negocio: ${t.id}
+• Clave Secreta: ${t.apiKey}
+• URL Remota: ${remoteWebhook}
+• Panel Web en Vivo: ${panelUrl}
+• PIN Admin APK: ${t.adminPin || '2021'}
+• Licencia vigente hasta: ${t.expiresAt || 'Ilimitado'}`;
+
+    accessModalInstance.show();
+  }
+
+  function copyAccessText() {
+    const txt = document.getElementById('accSummaryText');
+    txt.select();
+    navigator.clipboard.writeText(txt.value);
+    alert('✅ Accesos copiados al portapapeles.');
+  }
+
+  document.getElementById('otaForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const payload = {
+      versionCode: parseInt(document.getElementById('otaVersionCode').value, 10),
+      versionName: document.getElementById('otaVersionName').value.trim(),
+      apkUrl: document.getElementById('otaApkUrl').value.trim(),
+      notes: document.getElementById('otaNotes').value.trim(),
+      mandatory: document.getElementById('otaMandatory').checked
+    };
+    const res = await fetch('/api/admin/app-release', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Super-Admin-Key': superAdminKey },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      alert(`🚀 ¡Versión v${payload.versionName} (code ${payload.versionCode}) publicada con éxito! Los celulares detectarán la actualización al abrir la app.`);
+    } else {
+      alert(data.message || 'Error publicando actualización');
+    }
+  });
+</script>
+</body>
+</html>

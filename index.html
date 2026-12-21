@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BlasCode POS - Integración Yape / Plin</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    :root {
+      --yape-color: #742284;
+      --plin-color: #00a896;
+    }
+    body { background-color: #f4f6f9; font-family: 'Segoe UI', system-ui, sans-serif; }
+    .navbar { background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%); }
+    .badge-yape { background-color: var(--yape-color); color: white; }
+    .badge-plin { background-color: var(--plin-color); color: white; }
+    .badge-pendiente { background-color: #f59e0b; color: white; }
+    .badge-pagado { background-color: #10b981; color: white; }
+    .card { border-radius: 12px; border: none; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
+    .payment-flash {
+      animation: flashSuccess 1.5s ease-in-out;
+    }
+    @keyframes flashSuccess {
+      0% { background-color: #d1fae5; }
+      100% { background-color: #ffffff; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Navbar Header -->
+  <nav class="navbar navbar-dark mb-4">
+    <div class="container-fluid px-4">
+      <a class="navbar-brand fw-bold d-flex align-items-center" href="#">
+        <img src="/logo_blascode.png" alt="BlasCode" height="38" class="me-3 rounded bg-white p-1">
+        <span id="businessNavbarTitle">Módulo POS Ventas &amp; Conector Yape / Plin</span>
+        <span id="tenantNavbarBadge" class="badge bg-info text-dark ms-2 d-none"></span>
+      </a>
+      <div class="d-flex align-items-center text-light">
+        <span class="me-3 small">
+          <i class="fa-solid fa-circle text-success me-1"></i> Socket Conectado
+        </span>
+        <a href="/descargar-apk" class="btn btn-success btn-sm me-2 fw-bold">
+          <i class="fa-brands fa-android me-1"></i> Descargar APK Celular
+        </a>
+        <button class="btn btn-outline-light btn-sm" data-bs-toggle="modal" data-bs-target="#webhookModal">
+          <i class="fa-solid fa-key me-1"></i> Configurar Webhook
+        </button>
+      </div>
+    </div>
+  </nav>
+
+  <div class="container-fluid px-4">
+    <div class="row g-4">
+
+      <!-- Columna Izquierda: Nueva Venta y Notificaciones en Vivo -->
+      <div class="col-lg-4">
+        
+        <!-- Crear Nueva Venta -->
+        <div class="card mb-4">
+          <div class="card-header bg-white fw-bold py-3">
+            <i class="fa-solid fa-cart-plus me-2 text-primary"></i> Registrar Nueva Venta Pendiente
+          </div>
+          <div class="card-body">
+            <form id="createSaleForm">
+              <div class="mb-3">
+                <label class="form-label text-secondary small">Nombre de Cliente</label>
+                <input type="text" id="customerName" class="form-control" placeholder="Ej. Juan Pérez" required>
+              </div>
+              <div class="mb-3">
+                <label class="form-label text-secondary small">Monto Total (S/)</label>
+                <input type="number" step="0.10" id="saleAmount" class="form-control form-control-lg fw-bold" placeholder="0.00" required>
+              </div>
+              <button type="submit" class="btn btn-primary w-100 fw-bold py-2">
+                <i class="fa-solid fa-plus me-2"></i> Crear Venta Pendiente
+              </button>
+            </form>
+          </div>
+        </div>
+
+        <!-- Simulación / Prueba manual de Webhook desde Web -->
+        <div class="card">
+          <div class="card-header bg-white fw-bold py-3">
+            <i class="fa-solid fa-mobile-screen me-2 text-purple"></i> Simular Recepción de Pago (Prueba API)
+          </div>
+          <div class="card-body">
+            <p class="small text-muted mb-3">Envía un pago de prueba como si fuera recibido por la App Android de captura.</p>
+            <div class="row g-2 mb-2">
+              <div class="col-6">
+                <button class="btn w-100 text-white fw-bold btn-sm py-2" style="background-color: var(--yape-color);" onclick="simulateTestPayment('yape')">
+                  <i class="fa-solid fa-bolt me-1"></i> Simular Yape
+                </button>
+              </div>
+              <div class="col-6">
+                <button class="btn w-100 text-white fw-bold btn-sm py-2" style="background-color: var(--plin-color);" onclick="simulateTestPayment('plin')">
+                  <i class="fa-solid fa-mobile-button me-1"></i> Simular Plin
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Columna Derecha: Lista de Ventas y Pagos Capturados -->
+      <div class="col-lg-8">
+        
+        <!-- Tab de Ventas / Pagos y Botones de Limpieza -->
+        <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+          <ul class="nav nav-pills" id="pills-tab" role="tablist">
+            <li class="nav-item" role="presentation">
+              <button class="nav-link active fw-bold" id="sales-tab" data-bs-toggle="pill" data-bs-target="#sales-content">
+                <i class="fa-solid fa-list-check me-2"></i> Ventas del Día
+              </button>
+            </li>
+            <li class="nav-item" role="presentation">
+              <button class="nav-link fw-bold" id="payments-tab" data-bs-toggle="pill" data-bs-target="#payments-content">
+                <i class="fa-solid fa-receipt me-2"></i> Capturas de Notificación (<span id="paymentCount">0</span>)
+              </button>
+            </li>
+          </ul>
+
+          <div class="d-flex align-items-center">
+            <button class="btn btn-outline-success btn-sm me-2 fw-bold" onclick="exportToExcel()">
+              <i class="fa-solid fa-file-excel me-1"></i> Exportar Excel
+            </button>
+            <button class="btn btn-outline-danger btn-sm fw-bold" data-bs-toggle="modal" data-bs-target="#clearDataModal">
+              <i class="fa-solid fa-trash me-1"></i> Limpiar Pantalla / Cierre
+            </button>
+          </div>
+        </div>
+
+        <!-- Tarjetas Resumen de Caja (KPIs del Día) -->
+        <div class="row g-2 mb-3" id="salesSummaryCards">
+          <div class="col-md-3 col-6">
+            <div class="card p-2 bg-white text-center border">
+              <small class="text-secondary fw-bold">Total Cobrado</small>
+              <span class="fs-5 fw-bold text-success" id="kpiTotalAmount">S/ 0.00</span>
+            </div>
+          </div>
+          <div class="col-md-3 col-6">
+            <div class="card p-2 bg-white text-center border">
+              <small class="text-secondary fw-bold">Yape Cobrado</small>
+              <span class="fs-5 fw-bold" style="color: var(--yape-color);" id="kpiYapeAmount">S/ 0.00</span>
+            </div>
+          </div>
+          <div class="col-md-3 col-6">
+            <div class="card p-2 bg-white text-center border">
+              <small class="text-secondary fw-bold">Plin Cobrado</small>
+              <span class="fs-5 fw-bold" style="color: var(--plin-color);" id="kpiPlinAmount">S/ 0.00</span>
+            </div>
+          </div>
+          <div class="col-md-3 col-6">
+            <div class="card p-2 bg-white text-center border">
+              <small class="text-secondary fw-bold">Ventas Pagadas</small>
+              <span class="fs-5 fw-bold text-dark" id="kpiPaidCount">0 / 0</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-content" id="pills-tabContent">
+          <!-- Ventas Tab -->
+          <div class="tab-pane fade show active" id="sales-content">
+            <div class="card">
+              <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                  <thead class="table-light">
+                    <tr>
+                      <th>ID Venta</th>
+                      <th>Cliente</th>
+                      <th>Monto</th>
+                      <th>Estado</th>
+                      <th>Método / Op.</th>
+                      <th>Fecha / Hora</th>
+                    </tr>
+                  </thead>
+                  <tbody id="salesTableBody">
+                    <!-- Dinámico -->
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Pagos Tab -->
+          <div class="tab-pane fade" id="payments-content">
+            <div class="card">
+              <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                  <thead class="table-light">
+                    <tr>
+                      <th>Billetera</th>
+                      <th>Emisor / Remitente</th>
+                      <th>Monto</th>
+                      <th>Cód. Operación</th>
+                      <th>Venta Vinculada</th>
+                      <th>Hora Captura</th>
+                    </tr>
+                  </thead>
+                  <tbody id="paymentsTableBody">
+                    <!-- Dinámico -->
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Configuración Webhook y Vinculación QR -->
+  <div class="modal fade" id="webhookModal" tabindex="-1">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title fw-bold"><i class="fa-solid fa-qrcode me-2 text-primary"></i> Vincular Celular &amp; Datos Webhook</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body p-4">
+          <!-- Tarjeta QR destacada -->
+          <div class="text-center p-3 mb-4 rounded bg-light border">
+            <h6 class="fw-bold mb-1 text-dark"><i class="fa-solid fa-camera me-1 text-primary"></i> Escanear con la Cámara del Celular</h6>
+            <p class="small text-muted mb-3">Apunta la cámara de tu celular a este código QR para autoconfigurar el Lector sin escribir nada:</p>
+            <div id="qrcode" class="d-flex justify-content-center p-2 bg-white rounded shadow-sm mx-auto" style="width: 216px; height: 216px;"></div>
+            <div class="small text-success fw-bold mt-2"><i class="fa-solid fa-bolt me-1"></i> Se vincularán las URLs y el Token en 1 segundo</div>
+          </div>
+
+          <div class="mb-3">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label class="form-label text-secondary small fw-bold mb-0">1. URL Local Wi-Fi (En la tienda):</label>
+              <button class="btn btn-sm btn-link p-0 text-decoration-none" onclick="navigator.clipboard.writeText(document.getElementById('webhookUrlInput').value); showToast('URL Local copiada', 'success');">
+                <i class="fa-solid fa-copy me-1"></i>Copiar
+              </button>
+            </div>
+            <input type="text" class="form-control font-monospace" id="webhookUrlInput" readonly>
+            <div class="form-text">Para cuando el celular está conectado al mismo Wi-Fi del negocio.</div>
+          </div>
+          <div class="mb-3">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label class="form-label text-primary small fw-bold mb-0">
+                2. URL Remota 4G/5G Internet: 
+                <span id="tunnelStatusBadge" class="badge bg-warning text-dark ms-1"><i class="fa-solid fa-spinner fa-spin me-1"></i> Conectando...</span>
+              </label>
+              <button class="btn btn-sm btn-link p-0 text-decoration-none" onclick="navigator.clipboard.writeText(document.getElementById('remoteWebhookUrlInput').value); showToast('URL 4G/5G copiada', 'success');">
+                <i class="fa-solid fa-copy me-1"></i>Copiar
+              </button>
+            </div>
+            <input type="text" class="form-control font-monospace border-primary bg-light" id="remoteWebhookUrlInput" value="Conectando túnel 4G/5G..." readonly>
+            <div class="form-text text-muted">Permite recibir pagos cuando el celular está en la calle o con datos móviles 4G/5G.</div>
+          </div>
+          <div class="mb-3">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label class="form-label text-secondary small fw-bold mb-0">Token Secret Header (X-Api-Key):</label>
+              <button class="btn btn-sm btn-link p-0 text-decoration-none" onclick="navigator.clipboard.writeText(document.getElementById('apiTokenInput').value); showToast('Token copiado', 'success');">
+                <i class="fa-solid fa-copy me-1"></i>Copiar
+              </button>
+            </div>
+            <input type="text" class="form-control font-monospace" id="apiTokenInput" value="MI_SECRET_TOKEN_YAPE_PLIN_2026" readonly>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Limpiar Pantalla / Cierre de Turno -->
+  <div class="modal fade" id="clearDataModal" tabindex="-1">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header bg-danger text-white">
+          <h5 class="modal-title fw-bold"><i class="fa-solid fa-trash me-2"></i> Limpiar Pantalla / Cierre de Turno</h5>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body p-4">
+          <p class="mb-3 text-secondary">Selecciona qué deseas limpiar para reiniciar el sistema:</p>
+
+          <!-- Input PIN de Administrador -->
+          <div class="mb-3 p-3 bg-light rounded border">
+            <label class="form-label text-dark fw-bold small mb-1">
+              <i class="fa-solid fa-lock me-1 text-danger"></i> PIN de Administrador (Seguridad):
+            </label>
+            <input type="password" maxlength="6" id="resetAdminPin" class="form-control text-center fs-5 fw-bold font-monospace bg-white" placeholder="••••" style="letter-spacing: 4px;">
+            <div class="form-text small text-muted">Mismo PIN de seguridad de la App móvil (Por defecto: 2021).</div>
+          </div>
+
+          <div class="list-group">
+            <button type="button" class="list-group-item list-group-item-action d-flex justify-content-between align-items-center py-3" onclick="confirmReset('all')">
+              <div>
+                <h6 class="mb-1 text-danger fw-bold"><i class="fa-solid fa-rotate-left me-2"></i> Reiniciar Todo (Nuevo Día / Turno)</h6>
+                <p class="mb-0 small text-muted">Limpia todas las ventas y capturas de la pantalla para empezar en cero.</p>
+              </div>
+              <i class="fa-solid fa-chevron-right text-muted"></i>
+            </button>
+
+            <button type="button" class="list-group-item list-group-item-action d-flex justify-content-between align-items-center py-3" onclick="confirmReset('paid_only')">
+              <div>
+                <h6 class="mb-1 text-primary fw-bold"><i class="fa-solid fa-broom me-2"></i> Limpiar solo Ventas Pagadas</h6>
+                <p class="mb-0 small text-muted">Elimina únicamente las transacciones cobradas y mantiene las ventas pendientes.</p>
+              </div>
+              <i class="fa-solid fa-chevron-right text-muted"></i>
+            </button>
+          </div>
+
+          <div class="alert alert-info mt-4 mb-0 small">
+            <i class="fa-solid fa-lightbulb me-1"></i> <strong>Consejo:</strong> Si necesitas guardar el registro contable del día, utiliza primero el botón verde <strong>«Exportar Excel»</strong> antes de reiniciar.
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+  <script>
+    const urlParams = new URLSearchParams(window.location.search);
+    let currentTenantId = (urlParams.get('tenant') || '').trim().toUpperCase();
+    let currentApiKey = 'MI_SECRET_TOKEN_YAPE_PLIN_2026';
+
+    const socket = io({
+      query: currentTenantId ? { tenant: currentTenantId } : {}
+    });
+    let sales = [];
+    let payments = [];
+    let qrcodeObj = null;
+
+    function tenantQuerySuffix() {
+      return currentTenantId ? `?tenant=${encodeURIComponent(currentTenantId)}` : '';
+    }
+
+    function tenantHeaders(extra = {}) {
+      const h = { ...extra };
+      if (currentTenantId) h['X-Tenant-Id'] = currentTenantId;
+      return h;
+    }
+
+    function updateBusinessHeader(tenantId, businessName) {
+      if (tenantId) currentTenantId = tenantId;
+      const titleEl = document.getElementById('businessNavbarTitle');
+      const badgeEl = document.getElementById('tenantNavbarBadge');
+      if (titleEl && businessName) {
+        titleEl.textContent = `${businessName} — POS Yape / Plin`;
+      }
+      if (badgeEl && currentTenantId) {
+        badgeEl.textContent = currentTenantId;
+        badgeEl.classList.remove('d-none');
+      }
+    }
+
+    function renderConfigQR() {
+      const localUrl = document.getElementById('webhookUrlInput').value || '';
+      const remoteUrl = document.getElementById('remoteWebhookUrlInput').value || '';
+      const apiKey = document.getElementById('apiTokenInput').value || currentApiKey;
+      const container = document.getElementById('qrcode');
+      if (!container || !window.QRCode) return;
+
+      container.innerHTML = '';
+      const deepLink = `blascode://config?localUrl=${encodeURIComponent(localUrl)}&remoteUrl=${encodeURIComponent(remoteUrl)}&apiKey=${encodeURIComponent(apiKey)}&tenant=${encodeURIComponent(currentTenantId || 'PILOTO-01')}`;
+
+      qrcodeObj = new QRCode(container, {
+        text: deepLink,
+        width: 200,
+        height: 200,
+        colorDark: "#0A1128",
+        colorLight: "#FFFFFF",
+        correctLevel: QRCode.CorrectLevel.M
+      });
+    }
+
+    document.getElementById('webhookUrlInput').value = `${window.location.protocol}//${window.location.hostname}${window.location.port ? ':' + window.location.port : ''}/api/webhook/payment`;
+
+    function updateTunnelUI(url) {
+      if (url && url.startsWith('http')) {
+        document.getElementById('remoteWebhookUrlInput').value = url;
+        const badge = document.getElementById('tunnelStatusBadge');
+        if (badge) {
+          badge.className = 'badge bg-success ms-1';
+          badge.innerHTML = '<i class="fa-solid fa-signal me-1"></i> 4G/5G Listo';
+        }
+        renderConfigQR();
+      }
+    }
+
+    function checkServerHealth() {
+      fetch(`/api/health${tenantQuerySuffix()}`, { headers: tenantHeaders() })
+        .then(r => r.json())
+        .then(info => {
+          if (info.tenantId || info.businessName) {
+            updateBusinessHeader(info.tenantId, info.businessName);
+          }
+          if (info.apiSecretToken) {
+            currentApiKey = info.apiSecretToken;
+            const tokInput = document.getElementById('apiTokenInput');
+            if (tokInput) tokInput.value = info.apiSecretToken;
+          }
+          if (window.location.protocol === 'https:') {
+            updateTunnelUI(`${window.location.origin}/api/webhook/payment`);
+          } else if (info.localIPs && info.localIPs.length > 0) {
+            const primaryIP = info.localIPs[0].ip;
+            document.getElementById('webhookUrlInput').value = `http://${primaryIP}:${info.port}/api/webhook/payment`;
+          }
+          if (info.publicTunnelUrl) {
+            updateTunnelUI(info.publicTunnelUrl);
+          }
+          renderConfigQR();
+        })
+        .catch(() => {
+          renderConfigQR();
+        });
+    }
+
+    // Comprobación inicial y sondeo periódico cada 5s hasta obtener túnel 4G
+    checkServerHealth();
+    const healthInterval = setInterval(() => {
+      const val = document.getElementById('remoteWebhookUrlInput').value;
+      if (val && val.startsWith('http')) {
+        clearInterval(healthInterval);
+      } else {
+        checkServerHealth();
+      }
+    }, 4000);
+
+    const webhookModalEl = document.getElementById('webhookModal');
+    if (webhookModalEl) {
+      webhookModalEl.addEventListener('shown.bs.modal', () => {
+        checkServerHealth();
+        renderConfigQR();
+      });
+    }
+
+    socket.on('tunnel_ready', (url) => {
+      updateTunnelUI(url);
+    });
+
+    socket.on('init_data', (data) => {
+      if (data.tenantId || data.businessName) {
+        updateBusinessHeader(data.tenantId, data.businessName);
+      }
+      sales = data.sales;
+      payments = data.payments;
+      renderSales();
+      renderPayments();
+    });
+
+    socket.on('payment_received', (data) => {
+      payments.unshift(data.payment);
+      if (data.updatedSale) {
+        const index = sales.findIndex(s => s.id === data.updatedSale.id);
+        if (index !== -1) {
+          sales[index] = data.updatedSale;
+        }
+      }
+      renderSales();
+      renderPayments();
+      showToast(`¡Pago Recibido! S/ ${data.payment.amount.toFixed(2)} por ${data.payment.wallet.toUpperCase()}`, 'success');
+    });
+
+    socket.on('sale_created', (newSale) => {
+      sales.unshift(newSale);
+      renderSales();
+    });
+
+    document.getElementById('createSaleForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const customerName = document.getElementById('customerName').value;
+      const amount = parseFloat(document.getElementById('saleAmount').value);
+
+      const res = await fetch(`/api/sales${tenantQuerySuffix()}`, {
+        method: 'POST',
+        headers: tenantHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ customerName, amount })
+      });
+      const data = await res.json();
+      if (data.success) {
+        document.getElementById('customerName').value = '';
+        document.getElementById('saleAmount').value = '';
+      }
+    });
+
+    async function simulateTestPayment(walletType) {
+      // Tomar una venta pendiente para simular coincidencia
+      const pendingSale = sales.find(s => s.status === 'PENDIENTE');
+      const amountToUse = pendingSale ? pendingSale.amount : 15.50;
+      const code = Math.floor(100000 + Math.random() * 900000).toString();
+
+      const payload = {
+        wallet: walletType,
+        amount: amountToUse,
+        currency: 'PEN',
+        senderName: 'María Gutiérrez (Simulada)',
+        referenceCode: code,
+        rawNotification: walletType === 'yape' 
+          ? `¡Te yapearon! María Gutiérrez te envió S/ ${amountToUse.toFixed(2)}. Op. ${code}` 
+          : `Recibiste un Plin de María Gutiérrez por S/ ${amountToUse.toFixed(2)}. Operación: ${code}`,
+        timestamp: new Date().toISOString(),
+        deviceModel: 'Android Web Test'
+      };
+
+      const res = await fetch(`/api/webhook/payment${tenantQuerySuffix()}`, {
+        method: 'POST',
+        headers: tenantHeaders({
+          'Content-Type': 'application/json',
+          'X-Api-Key': currentApiKey
+        }),
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.message || 'Error al simular pago');
+      }
+      console.log('Simulación completada:', data);
+    }
+
+    function updateKPIs() {
+      const paidSales = sales.filter(s => s.status === 'PAGADO');
+      const total = paidSales.reduce((acc, s) => acc + s.amount, 0);
+      const yapeTotal = paidSales.filter(s => (s.walletUsed || '').toLowerCase().includes('yape')).reduce((acc, s) => acc + s.amount, 0);
+      const plinTotal = paidSales.filter(s => (s.walletUsed || '').toLowerCase().includes('plin')).reduce((acc, s) => acc + s.amount, 0);
+
+      const kpiTotal = document.getElementById('kpiTotalAmount');
+      const kpiYape = document.getElementById('kpiYapeAmount');
+      const kpiPlin = document.getElementById('kpiPlinAmount');
+      const kpiPaid = document.getElementById('kpiPaidCount');
+
+      if (kpiTotal) kpiTotal.textContent = `S/ ${total.toFixed(2)}`;
+      if (kpiYape) kpiYape.textContent = `S/ ${yapeTotal.toFixed(2)}`;
+      if (kpiPlin) kpiPlin.textContent = `S/ ${plinTotal.toFixed(2)}`;
+      if (kpiPaid) kpiPaid.textContent = `${paidSales.length} de ${sales.length}`;
+    }
+
+    function exportToExcel() {
+      if (sales.length === 0) {
+        alert("No hay ventas registradas para exportar.");
+        return;
+      }
+      let csv = "\uFEFFID Venta,Cliente,Monto (S/),Estado,Billetera,Nro Operacion,Fecha y Hora\n";
+      sales.forEach(s => {
+        const dateStr = s.paidAt ? new Date(s.paidAt).toLocaleString('es-PE') : new Date(s.createdAt).toLocaleString('es-PE');
+        csv += `"${s.id}","${(s.customerName || '').replace(/"/g, '""')}","${s.amount.toFixed(2)}","${s.status}","${s.walletUsed || '-'}","${s.operationCode || '-'}","${dateStr}"\n`;
+      });
+
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const now = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `Ventas_POS_BlasCode_${now}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    async function confirmReset(mode) {
+      const pinInput = document.getElementById('resetAdminPin');
+      const pin = pinInput ? pinInput.value.trim() : '';
+
+      if (!pin) {
+        alert("🔒 Por seguridad, debes ingresar el PIN de administrador para limpiar la pantalla.");
+        if (pinInput) pinInput.focus();
+        return;
+      }
+
+      try {
+        const res = await fetch(`/api/reset${tenantQuerySuffix()}`, {
+          method: 'POST',
+          headers: tenantHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ mode, pin })
+        });
+        
+        const data = await res.json();
+        
+        if (!res.ok || !data.success) {
+          throw new Error(data.message || `No autorizado. Código: ${res.status}`);
+        }
+
+        const modalEl = document.getElementById('clearDataModal');
+        const modalInstance = bootstrap.Modal.getInstance(modalEl);
+        if (modalInstance) modalInstance.hide();
+        if (pinInput) pinInput.value = '';
+
+        showToast(mode === 'paid_only' ? '✅ Ventas pagadas limpiadas con éxito.' : '✅ Pantalla y ventas reiniciadas a cero.', 'success');
+      } catch (err) {
+        alert("❌ Error: " + err.message);
+      }
+    }
+
+    function renderSales() {
+      updateKPIs();
+      const tbody = document.getElementById('salesTableBody');
+      tbody.innerHTML = sales.map(sale => `
+        <tr class="${sale.status === 'PAGADO' ? 'payment-flash' : ''}">
+          <td class="fw-bold">${sale.id}</td>
+          <td>${sale.customerName}</td>
+          <td class="fw-bold fs-6">S/ ${sale.amount.toFixed(2)}</td>
+          <td>
+            <span class="badge ${sale.status === 'PAGADO' ? 'badge-pagado' : 'badge-pendiente'} px-2 py-1">
+              ${sale.status === 'PAGADO' ? '<i class="fa-solid fa-check-circle me-1"></i> PAGADO' : '<i class="fa-solid fa-clock me-1"></i> PENDIENTE'}
+            </span>
+          </td>
+          <td>
+            ${sale.walletUsed ? `<span class="badge ${sale.walletUsed.toLowerCase() === 'yape' ? 'badge-yape' : 'badge-plin'} me-1">${sale.walletUsed.toUpperCase()}</span> <small class="font-monospace text-muted">#${sale.operationCode}</small>` : '<span class="text-muted small">-</span>'}
+          </td>
+          <td class="small text-muted">${new Date(sale.createdAt).toLocaleTimeString()}</td>
+        </tr>
+      `).join('');
+    }
+
+    function renderPayments() {
+      const tbody = document.getElementById('paymentsTableBody');
+      document.getElementById('paymentCount').innerText = payments.length;
+      tbody.innerHTML = payments.map(pay => {
+        let displaySender = pay.senderName || 'Desconocido';
+        if ((displaySender === 'Desconocido' || displaySender === 'No especificado') && pay.rawNotification) {
+          const m = pay.rawNotification.match(/(?:Confirmaci[oó]n de Pago|Te yapearon!?|Plin de)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ\s\.\*]{2,45}?)\s+(?:te\s+envi[oó]|te\s+yape[oó]|por\s+S\/)/i);
+          if (m && m[1]) displaySender = m[1].trim();
+        }
+        return `
+        <tr>
+          <td>
+            <span class="badge ${pay.wallet.toLowerCase() === 'yape' ? 'badge-yape' : 'badge-plin'} px-2 py-1">
+              ${pay.wallet.toUpperCase()}
+            </span>
+          </td>
+          <td class="fw-bold">${displaySender}</td>
+          <td class="fw-bold text-success fs-6">S/ ${pay.amount.toFixed(2)}</td>
+          <td><code class="text-dark">${pay.referenceCode}</code></td>
+          <td>
+            ${pay.matchedSaleId 
+              ? `<span class="badge bg-success"><i class="fa-solid fa-check me-1"></i>${pay.matchedSaleId}</span>` 
+              : `<button class="btn btn-sm btn-outline-primary py-0 px-2 fw-bold" onclick="linkPayment('${pay.id}')"><i class="fa-solid fa-link me-1"></i>Vincular / Crear Venta</button>`}
+          </td>
+          <td class="small text-muted">${new Date(pay.receivedAt).toLocaleTimeString()}</td>
+        </tr>
+      `}).join('');
+    }
+
+    async function linkPayment(paymentId) {
+      const res = await fetch(`/api/payments/${paymentId}/link${tenantQuerySuffix()}`, {
+        method: 'POST',
+        headers: tenantHeaders()
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(`¡Pago vinculado a ${data.sale.id}!`, 'success');
+      }
+    }
+
+    function showToast(msg, type = 'info') {
+      const toastDiv = document.createElement('div');
+      toastDiv.className = `position-fixed bottom-0 end-0 p-3 z-3`;
+      toastDiv.innerHTML = `
+        <div class="toast show align-items-center text-white bg-success border-0 shadow-lg" role="alert">
+          <div class="d-flex">
+            <div class="toast-body fw-bold">
+              <i class="fa-solid fa-bell me-2"></i> ${msg}
+            </div>
+            <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(toastDiv);
+      setTimeout(() => toastDiv.remove(), 4000);
+    }
+  </script>
+</body>
+</html>

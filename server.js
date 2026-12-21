@@ -26,7 +26,20 @@ let publicTunnelUrl = null;
 
 app.use(cors());
 app.use(express.json());
+
+// Resolver archivos públicos ya sea dentro de /public o en la raíz del repositorio (seguro: no expone .js ni .json)
+function resolvePublicFile(filename) {
+  const inPublic = path.join(__dirname, 'public', filename);
+  if (fs.existsSync(inPublic)) return inPublic;
+  const inRoot = path.join(__dirname, filename);
+  if (fs.existsSync(inRoot)) return inRoot;
+  return inPublic;
+}
+
 app.use(express.static(path.join(__dirname, 'public')));
+app.get('/', (req, res) => res.sendFile(resolvePublicFile('index.html')));
+app.get('/logo_blascode.png', (req, res) => res.sendFile(resolvePublicFile('logo_blascode.png')));
+app.get('/favicon.ico', (req, res) => res.sendFile(resolvePublicFile('favicon.ico')));
 
 // Obtener las IPs locales de la PC donde se instale el sistema
 function getLocalIPs() {
@@ -299,7 +312,7 @@ setInterval(() => {
 // RUTA DEL PANEL SUPER-ADMIN (ROBERTO BLAS)
 // =========================================================================
 app.get('/admin', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'admin.html'));
+  res.sendFile(resolvePublicFile('admin.html'));
 });
 
 // =========================================================================
@@ -903,11 +916,11 @@ function startUdpDiscoveryBeacon() {
 
 // 6. Descargar directamente el APK desde el navegador web o desde el Auto-Actualizador OTA
 app.get('/descargar-apk', (req, res) => {
-  const apkPath = path.join(__dirname, 'public', 'Lector-Yape-Plin-POS.apk');
+  const apkPath = resolvePublicFile('Lector-Yape-Plin-POS.apk');
   if (fs.existsSync(apkPath)) {
     res.download(apkPath, 'Lector-Yape-Plin-POS.apk');
   } else {
-    res.status(404).send('El archivo APK aún no se encuentra en la carpeta public.');
+    res.status(404).send('El archivo APK aún no se encuentra disponible.');
   }
 });
 

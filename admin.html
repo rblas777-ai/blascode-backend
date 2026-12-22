@@ -76,25 +76,31 @@
   <div class="container-fluid px-4 pb-5">
     <!-- KPIs -->
     <div class="row g-3 mb-4">
-      <div class="col-6 col-lg-3">
+      <div class="col-6 col-lg">
         <div class="card kpi-card p-3">
           <div class="text-muted small fw-semibold">Total Negocios</div>
           <div class="fs-2 fw-bold text-primary" id="kpiTotal">0</div>
         </div>
       </div>
-      <div class="col-6 col-lg-3">
+      <div class="col-6 col-lg">
         <div class="card kpi-card p-3">
           <div class="text-muted small fw-semibold">Licencias Activas</div>
           <div class="fs-2 fw-bold text-success" id="kpiActive">0</div>
         </div>
       </div>
-      <div class="col-6 col-lg-3">
+      <div class="col-6 col-lg">
         <div class="card kpi-card p-3">
-          <div class="text-muted small fw-semibold">Suspendidos / Vencidos</div>
+          <div class="text-muted small fw-semibold">Por Cobrar / Bloqueados</div>
           <div class="fs-2 fw-bold text-danger" id="kpiSuspended">0</div>
         </div>
       </div>
-      <div class="col-6 col-lg-3">
+      <div class="col-6 col-lg">
+        <div class="card kpi-card p-3">
+          <div class="text-muted small fw-semibold">Ingresos Mensuales (MRR)</div>
+          <div class="fs-2 fw-bold text-success" id="kpiMrr">S/ 0.00</div>
+        </div>
+      </div>
+      <div class="col-12 col-lg">
         <div class="card kpi-card p-3">
           <div class="text-muted small fw-semibold">Cajeras Conectadas Ahora</div>
           <div class="fs-2 fw-bold text-info" id="kpiCashiers">0</div>
@@ -105,8 +111,15 @@
     <!-- TABLA DE NEGOCIOS -->
     <div class="card card-panel mb-4">
       <div class="card-header bg-white py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
-        <h5 class="mb-0 fw-bold"><i class="fa-solid fa-store text-primary me-2"></i> Clientes / Negocios Registrados</h5>
-        <input type="text" id="searchTenant" class="form-control form-control-sm" style="max-width: 260px;" placeholder="Buscar negocio o código..." oninput="renderTenants()">
+        <div class="d-flex flex-wrap align-items-center gap-2">
+          <h5 class="mb-0 fw-bold me-2"><i class="fa-solid fa-store text-primary me-2"></i> Clientes / Negocios</h5>
+          <div class="btn-group btn-group-sm" role="group">
+            <button type="button" class="btn btn-primary" id="fltAll" onclick="setStatusFilter('all')">Todos</button>
+            <button type="button" class="btn btn-outline-warning text-dark" id="fltDue" onclick="setStatusFilter('due')">⏳ Por Cobrar / Gracia</button>
+            <button type="button" class="btn btn-outline-danger" id="fltLocked" onclick="setStatusFilter('locked')">🔴 Bloqueados</button>
+          </div>
+        </div>
+        <input type="text" id="searchTenant" class="form-control form-control-sm" style="max-width: 240px;" placeholder="Buscar negocio o código..." oninput="renderTenants()">
       </div>
       <div class="table-responsive">
         <table class="table table-hover align-middle mb-0">
@@ -215,13 +228,23 @@
               <input type="text" id="fAdminPin" class="form-control" value="2021">
             </div>
           </div>
-          <div class="mb-3">
-            <label class="form-label small fw-semibold">Fecha de Vencimiento de Licencia</label>
-            <input type="date" id="fExpiresAt" class="form-control">
+          <div class="row g-2 mb-3">
+            <div class="col-5">
+              <label class="form-label small fw-semibold">Cuota Mensual (S/)</label>
+              <input type="number" step="0.50" min="0" id="fMonthlyFee" class="form-control fw-bold" value="30.00" required>
+            </div>
+            <div class="col-3">
+              <label class="form-label small fw-semibold">Días Gracia</label>
+              <input type="number" min="0" max="15" id="fGraceDays" class="form-control" value="1">
+            </div>
+            <div class="col-4">
+              <label class="form-label small fw-semibold">Próximo Vencim.</label>
+              <input type="date" id="fExpiresAt" class="form-control">
+            </div>
           </div>
           <div class="mb-2">
-            <label class="form-label small fw-semibold">Mensaje si se suspende o vence</label>
-            <textarea id="fSuspendMsg" class="form-control" rows="2">Tu suscripción BlasCode POS se encuentra vencida o suspendida. Contacta a soporte BlasCode (+51 940 787 433).</textarea>
+            <label class="form-label small fw-semibold">Mensaje personalizado si se suspende (opcional)</label>
+            <textarea id="fSuspendMsg" class="form-control" rows="2" placeholder="Déjalo vacío para usar el mensaje ejecutivo automático de BlasCode POS"></textarea>
           </div>
         </div>
         <div class="modal-footer">
@@ -252,6 +275,80 @@
         </div>
         <div id="devicesListContainer"></div>
       </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cerrar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL REGISTRAR PAGO Y EMITIR COMPROBANTE DIGITAL -->
+<div class="modal fade" id="payModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header bg-success text-white">
+        <h5 class="modal-title fw-bold"><i class="fa-solid fa-money-bill-wave me-2"></i> Registrar Pago — <span id="payModalTitle"></span></h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <form id="payForm">
+        <div class="modal-body">
+          <input type="hidden" id="payTenantId">
+          <div class="row g-2 mb-3">
+            <div class="col-6">
+              <label class="form-label small fw-semibold">Monto Pagado (S/) *</label>
+              <input type="number" step="0.50" min="0" id="payAmount" class="form-control form-control-lg fw-bold text-success" required>
+            </div>
+            <div class="col-6">
+              <label class="form-label small fw-semibold">Meses a Renovar</label>
+              <select id="payMonths" class="form-select form-select-lg" onchange="recalcPayAmount()">
+                <option value="1" selected>1 Mes (Exacto)</option>
+                <option value="2">2 Meses</option>
+                <option value="3">3 Meses</option>
+                <option value="6">6 Meses</option>
+                <option value="12">12 Meses (1 Año)</option>
+              </select>
+            </div>
+          </div>
+          <div class="row g-2 mb-3">
+            <div class="col-6">
+              <label class="form-label small fw-semibold">Medio de Pago</label>
+              <select id="payMethod" class="form-select">
+                <option value="Yape">Yape</option>
+                <option value="Plin">Plin</option>
+                <option value="Transferencia BCP / Interbank">Transferencia</option>
+                <option value="Efectivo">Efectivo</option>
+              </select>
+            </div>
+            <div class="col-6">
+              <label class="form-label small fw-semibold">Nro. Operación (opcional)</label>
+              <input type="text" id="payOpRef" class="form-control" placeholder="Ej. 482910">
+            </div>
+          </div>
+          <div class="mb-2">
+            <label class="form-label small fw-semibold">Concepto en el Comprobante</label>
+            <input type="text" id="payNote" class="form-control" value="Renovación mensual BlasCode POS">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+          <button type="submit" class="btn btn-success fw-bold">
+            <i class="fa-solid fa-receipt me-1"></i> Confirmar Pago y Emitir Comprobante
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL COMPROBANTE EMITIDO / HISTORIAL DE COMPROBANTES -->
+<div class="modal fade" id="receiptHistoryModal" tabindex="-1">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header bg-dark text-white">
+        <h5 class="modal-title fw-bold"><i class="fa-solid fa-file-invoice-dollar me-2"></i> Comprobantes Digitales — <span id="recHistTitle"></span></h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body" id="recHistBody"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cerrar</button>
       </div>
@@ -325,13 +422,19 @@
   let accessModalInstance = null;
   let devicesModalInstance = null;
   let pcKitModalInstance = null;
+  let payModalInstance = null;
+  let receiptHistoryModalInstance = null;
   let currentDevicesTenantId = '';
+  let currentPayBaseFee = 30;
+  let currentStatusFilter = 'all';
 
   document.addEventListener('DOMContentLoaded', () => {
     tenantModalInstance = new bootstrap.Modal(document.getElementById('tenantModal'));
     accessModalInstance = new bootstrap.Modal(document.getElementById('accessModal'));
     devicesModalInstance = new bootstrap.Modal(document.getElementById('devicesModal'));
     pcKitModalInstance = new bootstrap.Modal(document.getElementById('pcKitModal'));
+    payModalInstance = new bootstrap.Modal(document.getElementById('payModal'));
+    receiptHistoryModalInstance = new bootstrap.Modal(document.getElementById('receiptHistoryModal'));
 
     if (superAdminKey) {
       verifyAndEnter(superAdminKey);
@@ -389,7 +492,8 @@
       allTenants = data.tenants || [];
       document.getElementById('kpiTotal').textContent = allTenants.length;
       document.getElementById('kpiActive').textContent = allTenants.filter(t => t.licenseValid).length;
-      document.getElementById('kpiSuspended').textContent = allTenants.filter(t => !t.licenseValid).length;
+      document.getElementById('kpiSuspended').textContent = allTenants.filter(t => !t.licenseValid || t.inGracePeriod || t.expiringSoon).length;
+      document.getElementById('kpiMrr').textContent = `S/ ${Number(data.mrrTotal || 0).toFixed(2)}`;
       document.getElementById('kpiCashiers').textContent = data.totalCashiersOnline || 0;
 
       const dbBadge = document.getElementById('dbStatusBadge');
@@ -420,26 +524,39 @@
     }
   }
 
+  function setStatusFilter(flt) {
+    currentStatusFilter = flt;
+    document.getElementById('fltAll').className = flt === 'all' ? 'btn btn-primary' : 'btn btn-outline-primary';
+    document.getElementById('fltDue').className = flt === 'due' ? 'btn btn-warning text-dark fw-bold' : 'btn btn-outline-warning text-dark';
+    document.getElementById('fltLocked').className = flt === 'locked' ? 'btn btn-danger fw-bold' : 'btn btn-outline-danger';
+    renderTenants();
+  }
+
   function renderTenants() {
     const q = (document.getElementById('searchTenant').value || '').toLowerCase();
-    const filtered = allTenants.filter(t =>
-      t.id.toLowerCase().includes(q) ||
-      t.name.toLowerCase().includes(q) ||
-      (t.ownerName || '').toLowerCase().includes(q)
-    );
+    const filtered = allTenants.filter(t => {
+      const matchesText = t.id.toLowerCase().includes(q) ||
+        t.name.toLowerCase().includes(q) ||
+        (t.ownerName || '').toLowerCase().includes(q);
+      if (!matchesText) return false;
+      if (currentStatusFilter === 'due') return t.inGracePeriod || t.expiringSoon || !t.licenseValid;
+      if (currentStatusFilter === 'locked') return !t.licenseValid;
+      return true;
+    });
 
     const tbody = document.getElementById('tenantsTableBody');
     if (filtered.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">No se encontraron negocios.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">No se encontraron negocios en este filtro.</td></tr>';
       return;
     }
 
     tbody.innerHTML = filtered.map(t => {
       let statusBadge = '<span class="badge bg-success">ACTIVA</span>';
       if (!t.active) statusBadge = '<span class="badge bg-danger">SUSPENDIDA</span>';
-      else if (!t.licenseValid) statusBadge = '<span class="badge bg-warning text-dark">VENCIDA</span>';
-      else if (typeof t.daysRemaining === 'number' && t.daysRemaining <= 5) {
-        statusBadge = `<span class="badge bg-warning text-dark">⏳ Vence en ${t.daysRemaining === 0 ? 'HOY' : t.daysRemaining + 'd'}</span>`;
+      else if (!t.licenseValid) statusBadge = '<span class="badge bg-danger">🔒 BLOQUEADA (FALTA DE PAGO)</span>';
+      else if (t.inGracePeriod) statusBadge = '<span class="badge bg-warning text-dark">🟠 DÍA DE GRACIA (ÚLTIMO DÍA)</span>';
+      else if (typeof t.daysRemaining === 'number' && t.daysRemaining <= 3) {
+        statusBadge = `<span class="badge bg-warning text-dark">⏳ Vence ${t.daysRemaining === 0 ? 'HOY' : 'en ' + t.daysRemaining + 'd'}</span>`;
       }
 
       const toggleBtn = t.active
@@ -449,6 +566,8 @@
       const cashierBadge = t.connectedCashiers > 0
         ? `<span class="badge bg-info text-dark"><span class="status-dot bg-success"></span>${t.connectedCashiers} en línea</span>`
         : `<span class="text-muted small">0 conectadas</span>`;
+
+      const feeLabel = `S/ ${Number(t.monthlyFee || 30).toFixed(2)}/mes • Gracia: ${t.graceDays ?? 1}d`;
 
       return `
         <tr>
@@ -460,6 +579,7 @@
           <td>
             ${statusBadge}
             <div class="small text-muted mt-1">Vence: <strong>${t.expiresAt || 'Sin límite'}</strong></div>
+            <div class="small text-primary fw-semibold">${feeLabel}</div>
           </td>
           <td>${cashierBadge}</td>
           <td>
@@ -468,8 +588,9 @@
           </td>
           <td class="text-end">
             <div class="btn-group btn-group-sm">
-              <button class="btn btn-outline-success" title="Renovar +30 días" onclick="renewTenant('${t.id}')">+30d</button>
-              <button class="btn btn-success" title="Enviar recordatorio de cobranza por WhatsApp" onclick="sendBillingWhatsApp('${t.id}')"><i class="fa-brands fa-whatsapp"></i></button>
+              <button class="btn btn-success fw-bold" title="Registrar pago mensual y emitir Comprobante con Logo" onclick="openPayModal('${t.id}')"><i class="fa-solid fa-dollar-sign me-1"></i>Cobrar</button>
+              <button class="btn btn-outline-success" title="Ver historial de Comprobantes Digitales" onclick="openReceiptHistory('${t.id}')"><i class="fa-solid fa-receipt"></i></button>
+              <button class="btn btn-outline-success" title="Enviar aviso de cobranza por WhatsApp" onclick="sendBillingWhatsApp('${t.id}')"><i class="fa-brands fa-whatsapp"></i></button>
               ${toggleBtn}
               <button class="btn btn-outline-info text-dark" title="Gestionar / Expulsar Cajeras" onclick="openDevicesModal('${t.id}')"><i class="fa-solid fa-users"></i></button>
               <button class="btn btn-outline-primary" title="Descargar Kit PC para este cliente" onclick="openPcKitModal('${t.id}')"><i class="fa-solid fa-desktop"></i></button>
@@ -487,6 +608,17 @@
     return String(str || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
   }
 
+  function addOneExactMonthLocal() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth() + 1;
+    const d = now.getDate();
+    const targetYear = m === 12 ? y + 1 : y;
+    const targetMonth = m === 12 ? 1 : m + 1;
+    const maxDay = new Date(targetYear, targetMonth, 0).getDate();
+    return `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(Math.min(d, maxDay)).padStart(2, '0')}`;
+  }
+
   function openCreateModal() {
     document.getElementById('editMode').value = 'create';
     document.getElementById('tenantModalTitle').textContent = 'Registrar Nuevo Negocio';
@@ -497,9 +629,10 @@
     document.getElementById('fPhone').value = '';
     document.getElementById('fApiKey').value = '';
     document.getElementById('fAdminPin').value = '2021';
-    const nextMonth = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
-    document.getElementById('fExpiresAt').value = nextMonth;
-    document.getElementById('fSuspendMsg').value = 'Tu suscripción BlasCode POS se encuentra vencida o suspendida. Contacta a soporte BlasCode (+51 940 787 433).';
+    document.getElementById('fMonthlyFee').value = '30.00';
+    document.getElementById('fGraceDays').value = '1';
+    document.getElementById('fExpiresAt').value = addOneExactMonthLocal();
+    document.getElementById('fSuspendMsg').value = '';
     tenantModalInstance.show();
   }
 
@@ -515,6 +648,8 @@
     document.getElementById('fPhone').value = t.phone || '';
     document.getElementById('fApiKey').value = t.apiKey || '';
     document.getElementById('fAdminPin').value = t.adminPin || '2021';
+    document.getElementById('fMonthlyFee').value = Number(t.monthlyFee || 30).toFixed(2);
+    document.getElementById('fGraceDays').value = t.graceDays ?? 1;
     document.getElementById('fExpiresAt').value = t.expiresAt || '';
     document.getElementById('fSuspendMsg').value = t.suspendMessage || '';
     tenantModalInstance.show();
@@ -531,6 +666,8 @@
       phone: document.getElementById('fPhone').value.trim(),
       apiKey: document.getElementById('fApiKey').value.trim(),
       adminPin: document.getElementById('fAdminPin').value.trim(),
+      monthlyFee: parseFloat(document.getElementById('fMonthlyFee').value) || 30,
+      graceDays: parseInt(document.getElementById('fGraceDays').value, 10) || 0,
       expiresAt: document.getElementById('fExpiresAt').value.trim(),
       suspendMessage: document.getElementById('fSuspendMsg').value.trim()
     };
@@ -551,6 +688,131 @@
       alert(data.message || 'Error guardando negocio');
     }
   });
+
+  function openPayModal(tenantId) {
+    const t = allTenants.find(x => x.id === tenantId);
+    if (!t) return;
+    currentPayBaseFee = Number(t.monthlyFee || 30);
+    document.getElementById('payTenantId').value = t.id;
+    document.getElementById('payModalTitle').textContent = `${t.name} (${t.id})`;
+    document.getElementById('payMonths').value = '1';
+    document.getElementById('payAmount').value = currentPayBaseFee.toFixed(2);
+    document.getElementById('payMethod').value = 'Yape';
+    document.getElementById('payOpRef').value = '';
+    document.getElementById('payNote').value = 'Renovación mensual BlasCode POS (1 mes)';
+    payModalInstance.show();
+  }
+
+  function recalcPayAmount() {
+    const months = parseInt(document.getElementById('payMonths').value, 10) || 1;
+    document.getElementById('payAmount').value = (currentPayBaseFee * months).toFixed(2);
+    document.getElementById('payNote').value = `Renovación mensual BlasCode POS (${months} mes${months > 1 ? 'es' : ''})`;
+  }
+
+  document.getElementById('payForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const tenantId = document.getElementById('payTenantId').value;
+    const payload = {
+      amount: parseFloat(document.getElementById('payAmount').value),
+      months: parseInt(document.getElementById('payMonths').value, 10) || 1,
+      method: document.getElementById('payMethod').value,
+      operationRef: document.getElementById('payOpRef').value.trim(),
+      note: document.getElementById('payNote').value.trim()
+    };
+
+    const res = await fetch(`/api/admin/tenants/${encodeURIComponent(tenantId)}/pay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Super-Admin-Key': superAdminKey },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      payModalInstance.hide();
+      await loadOverview();
+      openReceiptHistory(tenantId, data.receipt);
+    } else {
+      alert(data.message || 'Error registrando pago');
+    }
+  });
+
+  function formatHumanDate(dStr) {
+    if (!dStr || !/^\d{4}-\d{2}-\d{2}$/.test(dStr)) return dStr || '-';
+    const [y, m, d] = dStr.split('-');
+    return `${d}/${m}/${y}`;
+  }
+
+  function sendReceiptWhatsApp(tenantId, receiptNo) {
+    const t = allTenants.find(x => x.id === tenantId);
+    if (!t) return;
+    const r = (t.billingHistory || []).find(x => x.receiptNo === receiptNo);
+    if (!r) return;
+    const rawPhone = (t.phone || '').replace(/\D/g, '');
+    const phone = rawPhone.length === 9 ? `51${rawPhone}` : rawPhone;
+    const receiptUrl = `${window.location.origin}/comprobante/${encodeURIComponent(r.receiptNo)}`;
+
+    const msg =
+`✅ *COMPROBANTE DE PAGO DIGITAL — BLASCODE POS*
+━━━━━━━━━━━━━━━━━━━━━━
+🧾 *Nro:* ${r.receiptNo}
+🏪 *Negocio:* ${t.name} (${t.id})
+💰 *Monto Pagado:* S/ ${Number(r.amount || 0).toFixed(2)} (${r.method || 'Yape'})
+📅 *Periodo Cubierto:* ${formatHumanDate(r.periodFrom)} al ${formatHumanDate(r.periodTo)}
+🟢 *Estado:* ACTIVO 24/7 hasta el *${formatHumanDate(r.periodTo)}*
+━━━━━━━━━━━━━━━━━━━━━━
+🔗 *Ver / Descargar tu Comprobante Oficial con Logo:*
+${receiptUrl}
+
+¡Muchas gracias por tu pago y confianza en *BlasCode Perú*! 🙌`;
+
+    const waUrl = phone
+      ? `https://api.whatsapp.com/send?phone=${phone}&text=${encodeURIComponent(msg)}`
+      : `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
+    window.open(waUrl, '_blank');
+  }
+
+  function openReceiptHistory(tenantId, justCreatedReceipt = null) {
+    const t = allTenants.find(x => x.id === tenantId);
+    if (!t) return;
+    document.getElementById('recHistTitle').textContent = `${t.name} (${t.id})`;
+    const body = document.getElementById('recHistBody');
+    const list = t.billingHistory || [];
+
+    let bannerHtml = '';
+    if (justCreatedReceipt) {
+      const url = `/comprobante/${encodeURIComponent(justCreatedReceipt.receiptNo)}`;
+      bannerHtml = `
+        <div class="alert alert-success border-success shadow-sm mb-3">
+          <div class="fw-bold fs-6 mb-1"><i class="fa-solid fa-circle-check me-1"></i> ¡Pago Confirmado! Comprobante ${justCreatedReceipt.receiptNo} Emitido</div>
+          <div class="small mb-2">Servicio reactivado y vigente hasta el <strong>${formatHumanDate(justCreatedReceipt.periodTo)}</strong> • Monto: <strong>S/ ${Number(justCreatedReceipt.amount).toFixed(2)}</strong></div>
+          <div class="d-flex flex-wrap gap-2">
+            <button class="btn btn-success btn-sm fw-bold" onclick="sendReceiptWhatsApp('${t.id}','${justCreatedReceipt.receiptNo}')">
+              <i class="fa-brands fa-whatsapp me-1"></i> Enviar Comprobante por WhatsApp
+            </button>
+            <a href="${url}" target="_blank" class="btn btn-primary btn-sm fw-bold">
+              <i class="fa-solid fa-image me-1"></i> Abrir Comprobante con Logo / Descargar PNG
+            </a>
+          </div>
+        </div>`;
+    }
+
+    if (list.length === 0) {
+      body.innerHTML = bannerHtml + '<div class="text-center py-4 text-muted">Aún no se han emitido comprobantes para este negocio.<br>Usa el botón verde <strong>$ Cobrar</strong> para registrar su primera cuota.</div>';
+    } else {
+      body.innerHTML = bannerHtml + '<div class="list-group">' + list.map(r => `
+        <div class="list-group-item d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <div>
+            <div class="fw-bold font-monospace text-primary">${r.receiptNo} <span class="badge bg-success ms-1">S/ ${Number(r.amount || 0).toFixed(2)}</span> <span class="badge bg-light text-dark border">${escapeHtml(r.method || 'Yape')}</span></div>
+            <div class="small text-muted">Periodo: <strong>${formatHumanDate(r.periodFrom)} → ${formatHumanDate(r.periodTo)}</strong> • ${escapeHtml(r.note || '')}</div>
+          </div>
+          <div class="btn-group btn-group-sm">
+            <button class="btn btn-success fw-bold" onclick="sendReceiptWhatsApp('${t.id}','${r.receiptNo}')"><i class="fa-brands fa-whatsapp me-1"></i> WhatsApp</button>
+            <a class="btn btn-outline-primary fw-bold" href="/comprobante/${encodeURIComponent(r.receiptNo)}" target="_blank"><i class="fa-solid fa-eye me-1"></i> Ver / PNG</a>
+          </div>
+        </div>
+      `).join('') + '</div>';
+    }
+    receiptHistoryModalInstance.show();
+  }
 
   async function toggleTenant(id, active) {
     const actionLabel = active ? 'REACTIVAR' : 'SUSPENDER';
@@ -578,14 +840,29 @@
     if (!t) return;
     const rawPhone = (t.phone || '').replace(/\D/g, '');
     const phone = rawPhone.length === 9 ? `51${rawPhone}` : rawPhone;
-    const statusText = !t.licenseValid
-      ? `se encuentra vencido desde el *${t.expiresAt || 'recientemente'}*`
-      : `vence el *${t.expiresAt || 'próximamente'}*`;
-    const msg =
-`Hola ${t.ownerName || t.name} 👋, te saluda *Roberto Blas (BlasCode POS)*.
-Te recordamos amablemente que el servicio de Alertas Yape/Plin de *${t.name}* (${t.id}) ${statusText}.
+    const fee = Number(t.monthlyFee || 30).toFixed(2);
+    const dueStr = formatHumanDate(t.expiresAt);
+    let msg = '';
 
-Puedes renovar tu mensualidad por Yape o Plin al *940 787 433* para mantener tu servicio activo 24/7 sin interrupciones. ¡Muchas gracias por tu confianza! 🙏`;
+    if (!t.licenseValid) {
+      msg =
+`Estimado(a) *${t.ownerName || t.name}* 👋, le saluda *Roberto Blas — BlasCode Perú*.
+Le informamos que el servicio *BlasCode POS* de *${t.name}* (${t.id}) ha sido *suspendido automáticamente* tras cumplirse el periodo de gracia (cuota mensual: *S/ ${fee}*, vencida el *${dueStr}*).
+
+Para reactivarlo de inmediato (en menos de 1 minuto) y recibir su *Comprobante Digital Oficial*, puede realizar su pago por *Yape o Plin al 940 787 433* y enviarnos su constancia. ¡Quedamos atentos! 🙏`;
+    } else if (t.inGracePeriod) {
+      msg =
+`Estimado(a) *${t.ownerName || t.name}* 👋, le saluda *Roberto Blas — BlasCode Perú*.
+⚠️ Le recordamos que la cuota mensual de *S/ ${fee}* de *${t.name}* venció el *${dueStr}*. Hoy es su *último día de periodo de gracia* antes del bloqueo automático a medianoche.
+
+Puede regularizar su pago por *Yape o Plin al 940 787 433* para continuar sin interrupciones y recibir su Comprobante Digital. ¡Gracias! 🙏`;
+    } else {
+      msg =
+`Estimado(a) *${t.ownerName || t.name}* 👋, le saluda *Roberto Blas — BlasCode Perú*.
+Le recordamos cordialmente que la próxima cuota mensual (*S/ ${fee}*) del servicio *BlasCode POS* de *${t.name}* vence el *${dueStr}*.
+
+Puede abonar vía *Yape o Plin al 940 787 433* y al instante le enviaremos su *Comprobante Digital Oficial*. ¡Muchas gracias por su confianza! 🙌`;
+    }
 
     const url = phone
       ? `https://api.whatsapp.com/send?phone=${phone}&text=${encodeURIComponent(msg)}`

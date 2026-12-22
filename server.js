@@ -62,7 +62,30 @@ function getPeruDateString(offsetDays = 0) {
   return new Date(peruMs).toISOString().slice(0, 10);
 }
 
+// Sumar N meses calendario exactos respetando el día fijo de cobro (ej: 21 Dic -> 21 Ene -> 21 Feb)
+function addExactCalendarMonths(baseDateStr, monthsToAdd = 1, preferredDay = null) {
+  const ref = (baseDateStr && /^\d{4}-\d{2}-\d{2}$/.test(baseDateStr)) ? baseDateStr : getPeruDateString();
+  const [y, m, d] = ref.split('-').map(n => parseInt(n, 10));
+  const targetDay = preferredDay && preferredDay >= 1 && preferredDay <= 31 ? preferredDay : d;
+  const totalMonths = (m - 1) + monthsToAdd;
+  const newYear = y + Math.floor(totalMonths / 12);
+  const newMonthIdx = ((totalMonths % 12) + 12) % 12; // 0..11
+  const lastDayOfTargetMonth = new Date(Date.UTC(newYear, newMonthIdx + 1, 0)).getUTCDate();
+  const finalDay = Math.min(targetDay, lastDayOfTargetMonth);
+  const mm = String(newMonthIdx + 1).padStart(2, '0');
+  const dd = String(finalDay).padStart(2, '0');
+  return `${newYear}-${mm}-${dd}`;
+}
+
+function formatDatePeruHuman(yyyyMmDd) {
+  if (!yyyyMmDd || !/^\d{4}-\d{2}-\d{2}$/.test(yyyyMmDd)) return yyyyMmDd || '-';
+  const [y, m, d] = yyyyMmDd.split('-');
+  return `${d}/${m}/${y}`;
+}
+
 function createDefaultTenantRecord(id, name, ownerName, apiKey, existingSales = [], existingPayments = [], cajeraActive = true) {
+  const todayPeru = getPeruDateString();
+  const billingDay = parseInt(todayPeru.split('-')[2], 10) || 1;
   return {
     id: id.toUpperCase(),
     name,
@@ -71,11 +94,15 @@ function createDefaultTenantRecord(id, name, ownerName, apiKey, existingSales = 
     apiKey: apiKey || API_SECRET_TOKEN,
     adminPin: ADMIN_PIN,
     active: true,
-    expiresAt: '2027-12-31',
-    suspendMessage: 'Tu suscripción BlasCode POS se encuentra vencida o suspendida. Contacta a soporte BlasCode (+51 940 787 433).',
+    monthlyFee: 30.0,
+    billingDay,
+    graceDays: 1,
+    expiresAt: addExactCalendarMonths(todayPeru, 1, billingDay),
+    suspendMessage: '',
     cajeraActive: cajeraActive !== false,
     createdAt: new Date().toISOString(),
     lastPaymentAt: existingPayments.length > 0 ? existingPayments[0].receivedAt : null,
+    billingHistory: [],
     sales: Array.isArray(existingSales) ? existingSales : [],
     payments: Array.isArray(existingPayments) ? existingPayments : []
   };
@@ -214,37 +241,76 @@ function getDaysUntilExpiry(expiresAt) {
   return Math.round((expMs - todayMs) / (24 * 60 * 60 * 1000));
 }
 
-// Verificar si la licencia de un negocio está activa y vigente
+// Construir mensaje ejecutivo moderno cuando se suspende o bloquea por falta de pago
+function buildExecutiveSuspensionMessage(tenant, isManual = false) {
+  if (tenant.suspendMessage && tenant.suspendMessage.trim()) {
+    return tenant.suspendMessage.trim();
+  }
+  const fee = Number(tenant.monthlyFee || 30).toFixed(2);
+  const dueHuman = formatDatePeruHuman(tenant.expiresAt);
+  if (isManual) {
+    return `Estimado cliente de ${tenant.name}: le informamos que su servicio BlasCode POS ha sido suspendido administrativamente. Para reactivarlo de inmediato, comuníquese con Soporte Ejecutivo BlasCode al WhatsApp +51 940 787 433.`;
+  }
+  return `Estimado cliente de ${tenant.name}: le informamos que su servicio BlasCode POS (cuota mensual S/ ${fee}, vencida el ${dueHuman}) ha sido suspendido automáticamente tras cumplirse el periodo de gracia. Para reactivar su servicio en menos de 1 minuto, realice su pago vía Yape o Plin al 940 787 433 y envíe su constancia a Soporte BlasCode.`;
+}
+
+// Verificar si la licencia de un negocio está activa, en periodo de gracia o bloqueada automáticamente
 function evaluateTenantLicense(tenant) {
   if (!tenant) {
-    return { valid: false, reason: 'NOT_FOUND', daysRemaining: -1, expiringSoon: false, message: 'Código de negocio no encontrado.' };
+    return { valid: false, reason: 'NOT_FOUND', daysRemaining: -1, graceDays: 1, inGracePeriod: false, expiringSoon: false, message: 'Código de negocio no encontrado.' };
   }
+  const graceDays = typeof tenant.graceDays === 'number' && tenant.graceDays >= 0 ? tenant.graceDays : 1;
   const daysRemaining = getDaysUntilExpiry(tenant.expiresAt);
+
   if (!tenant.active) {
     return {
       valid: false,
       reason: 'SUSPENDED',
       daysRemaining,
+      graceDays,
+      inGracePeriod: false,
       expiringSoon: false,
-      message: tenant.suspendMessage || 'Servicio suspendido. Contacta a soporte BlasCode (+51 940 787 433).'
+      message: buildExecutiveSuspensionMessage(tenant, true)
     };
   }
-  if (daysRemaining < 0) {
+
+  // Bloqueo automático al cumplirse el vencimiento + días de gracia
+  if (daysRemaining < -graceDays) {
     return {
       valid: false,
       reason: 'EXPIRED',
       daysRemaining,
+      graceDays,
+      inGracePeriod: false,
       expiringSoon: false,
-      message: tenant.suspendMessage || `Licencia vencida el ${tenant.expiresAt}. Contacta a soporte BlasCode (+51 940 787 433).`
+      message: buildExecutiveSuspensionMessage(tenant, false)
     };
   }
+
+  // Periodo de gracia (ej: venció ayer, hoy sigue activo como cortesía antes del bloqueo automático a las 00:00)
+  if (daysRemaining < 0 && Math.abs(daysRemaining) <= graceDays) {
+    const graceLeft = graceDays + daysRemaining; // 0 = último día de gracia
+    const fee = Number(tenant.monthlyFee || 30).toFixed(2);
+    return {
+      valid: true,
+      reason: 'GRACE_PERIOD',
+      daysRemaining,
+      graceDays,
+      inGracePeriod: true,
+      expiringSoon: true,
+      message: `⚠️ Periodo de Gracia (${graceLeft === 0 ? 'Último día' : graceLeft + ' día(s) restantes'}): tu cuota mensual de S/ ${fee} venció el ${formatDatePeruHuman(tenant.expiresAt)}. Regulariza hoy por Yape/Plin al 940 787 433 para evitar el bloqueo automático a medianoche.`
+    };
+  }
+
   return {
     valid: true,
-    reason: 'OK',
+    reason: daysRemaining <= 3 ? 'EXPIRING_SOON' : 'OK',
     daysRemaining,
+    graceDays,
+    inGracePeriod: false,
     expiringSoon: daysRemaining >= 0 && daysRemaining <= 3,
     message: daysRemaining <= 3
-      ? `Tu suscripción BlasCode POS vence en ${daysRemaining === 0 ? 'HOY' : daysRemaining + ' día(s)'} (${tenant.expiresAt}).`
+      ? `Tu suscripción BlasCode POS (S/ ${Number(tenant.monthlyFee || 30).toFixed(2)}) vence ${daysRemaining === 0 ? 'HOY' : 'en ' + daysRemaining + ' día(s)'} (${formatDatePeruHuman(tenant.expiresAt)}).`
       : 'Licencia activa'
   };
 }
@@ -395,11 +461,71 @@ setInterval(() => {
   });
 }, 25000);
 
+// Vigilante automático de vencimientos (cada 5 minutos): notifica bloqueo automático en tiempo real al cumplirse el periodo de gracia
+const lastKnownLicenseState = {};
+setInterval(() => {
+  try {
+    for (const tenant of Object.values(database.tenants || {})) {
+      const lic = evaluateTenantLicense(tenant);
+      const prev = lastKnownLicenseState[tenant.id];
+      if (prev === true && lic.valid === false) {
+        console.log(`🔒 [BLOQUEO AUTOMÁTICO][${tenant.id}] Plazo y gracia cumplidos. Enviando aviso ejecutivo en vivo.`);
+        notifySseClients(tenant.id, 'license_status', {
+          active: false,
+          reason: lic.reason,
+          message: lic.message,
+          expiresAt: tenant.expiresAt
+        });
+        io.to(`tenant:${tenant.id}`).emit('license_status', {
+          active: false,
+          reason: lic.reason,
+          message: lic.message,
+          expiresAt: tenant.expiresAt
+        });
+      }
+      lastKnownLicenseState[tenant.id] = lic.valid;
+    }
+  } catch (e) {}
+}, 5 * 60 * 1000);
+
 // =========================================================================
-// RUTA DEL PANEL SUPER-ADMIN (ROBERTO BLAS)
+// RUTA DEL PANEL SUPER-ADMIN Y COMPROBANTES DIGITALES OFICIALES
 // =========================================================================
 app.get('/admin', (req, res) => {
   res.sendFile(resolvePublicFile('admin.html'));
+});
+
+app.get('/comprobante/:receiptNo', (req, res) => {
+  res.sendFile(resolvePublicFile('comprobante.html'));
+});
+
+app.get('/api/comprobante/:receiptNo', (req, res) => {
+  const target = (req.params.receiptNo || '').trim().toUpperCase();
+  for (const tenant of Object.values(database.tenants || {})) {
+    const history = Array.isArray(tenant.billingHistory) ? tenant.billingHistory : [];
+    const found = history.find(r => (r.receiptNo || '').toUpperCase() === target);
+    if (found) {
+      return res.json({
+        success: true,
+        receipt: found,
+        business: {
+          id: tenant.id,
+          name: tenant.name,
+          ownerName: tenant.ownerName || tenant.name,
+          phone: tenant.phone || '',
+          expiresAt: tenant.expiresAt
+        },
+        issuer: {
+          company: 'BlasCode Perú — Soluciones POS & Cobros Digitales',
+          owner: 'Roberto Blas',
+          whatsapp: '+51 940 787 433',
+          yapePlin: '940 787 433',
+          city: 'Lima, Perú'
+        }
+      });
+    }
+  }
+  return res.status(404).json({ success: false, message: 'Comprobante digital no encontrado.' });
 });
 
 // =========================================================================
@@ -1039,12 +1165,17 @@ app.get('/api/admin/overview', verifySuperAdmin, (req, res) => {
       apiKey: t.apiKey,
       adminPin: t.adminPin || ADMIN_PIN,
       active: t.active,
+      monthlyFee: Number(t.monthlyFee || 30),
+      billingDay: t.billingDay || (t.expiresAt ? parseInt(t.expiresAt.split('-')[2], 10) : 1),
+      graceDays: typeof t.graceDays === 'number' ? t.graceDays : 1,
       expiresAt: t.expiresAt || '',
       suspendMessage: t.suspendMessage || '',
       licenseValid: license.valid,
       licenseReason: license.reason,
       daysRemaining: license.daysRemaining,
+      inGracePeriod: Boolean(license.inGracePeriod),
       expiringSoon: license.expiringSoon,
+      billingHistory: Array.isArray(t.billingHistory) ? t.billingHistory.slice(0, 24) : [],
       cajeraActive: t.cajeraActive !== false,
       connectedCashiers: getConnectedCashiersCount(t.id),
       totalPayments: (t.payments || []).length,
@@ -1055,12 +1186,20 @@ app.get('/api/admin/overview', verifySuperAdmin, (req, res) => {
     };
   });
 
+  const mrrTotal = Number(
+    tenantsList
+      .filter(t => t.licenseValid)
+      .reduce((acc, t) => acc + (Number(t.monthlyFee) || 0), 0)
+      .toFixed(2)
+  );
+
   res.json({
     success: true,
     serverTime: new Date().toISOString(),
     todayPeru,
     defaultTenantId: DEFAULT_TENANT_ID,
     totalCashiersOnline: sseClients.length,
+    mrrTotal,
     dbStatus: getDbStatus(),
     appRelease: database.appRelease,
     tenants: tenantsList
@@ -1068,7 +1207,7 @@ app.get('/api/admin/overview', verifySuperAdmin, (req, res) => {
 });
 
 app.post('/api/admin/tenants', verifySuperAdmin, (req, res) => {
-  const { id, name, ownerName, phone, apiKey, adminPin, expiresAt, suspendMessage } = req.body || {};
+  const { id, name, ownerName, phone, apiKey, adminPin, expiresAt, suspendMessage, monthlyFee, graceDays, billingDay } = req.body || {};
 
   if (!name || !name.trim()) {
     return res.status(400).json({ success: false, message: 'El nombre del negocio es obligatorio.' });
@@ -1094,6 +1233,13 @@ app.post('/api/admin/tenants', verifySuperAdmin, (req, res) => {
     ? apiKey.trim()
     : `BLASCODE_${tenantId}_${Math.floor(1000 + Math.random() * 9000)}`;
 
+  const todayPeru = getPeruDateString();
+  const parsedBillingDay = (billingDay && !isNaN(parseInt(billingDay, 10)))
+    ? Math.min(31, Math.max(1, parseInt(billingDay, 10)))
+    : (expiresAt && /^\d{4}-\d{2}-\d{2}$/.test(expiresAt.trim())
+        ? parseInt(expiresAt.trim().split('-')[2], 10)
+        : parseInt(todayPeru.split('-')[2], 10));
+
   const tenant = createDefaultTenantRecord(
     tenantId,
     name.trim(),
@@ -1102,14 +1248,17 @@ app.post('/api/admin/tenants', verifySuperAdmin, (req, res) => {
   );
   tenant.phone = (phone || '').trim();
   tenant.adminPin = (adminPin && adminPin.trim()) ? adminPin.trim() : ADMIN_PIN;
-  tenant.expiresAt = (expiresAt && expiresAt.trim()) ? expiresAt.trim() : getPeruDateString(30);
+  tenant.monthlyFee = (monthlyFee !== undefined && !isNaN(parseFloat(monthlyFee))) ? Number(parseFloat(monthlyFee).toFixed(2)) : 30.0;
+  tenant.graceDays = (graceDays !== undefined && !isNaN(parseInt(graceDays, 10))) ? Math.max(0, parseInt(graceDays, 10)) : 1;
+  tenant.billingDay = parsedBillingDay;
+  tenant.expiresAt = (expiresAt && expiresAt.trim()) ? expiresAt.trim() : addExactCalendarMonths(todayPeru, 1, parsedBillingDay);
   if (suspendMessage && suspendMessage.trim()) {
     tenant.suspendMessage = suspendMessage.trim();
   }
 
   database.tenants[tenantId] = tenant;
   saveDatabase(tenant);
-  console.log(`🏪 [SUPER-ADMIN] Nuevo negocio creado: ${tenantId} (${tenant.name})`);
+  console.log(`🏪 [SUPER-ADMIN] Nuevo negocio creado: ${tenantId} (${tenant.name}) | Cuota: S/ ${tenant.monthlyFee} | Vence: ${tenant.expiresAt}`);
   res.status(201).json({ success: true, tenant });
 });
 
@@ -1120,7 +1269,7 @@ app.put('/api/admin/tenants/:id', verifySuperAdmin, (req, res) => {
     return res.status(404).json({ success: false, message: 'Negocio no encontrado.' });
   }
 
-  const { name, ownerName, phone, apiKey, adminPin, active, expiresAt, suspendMessage, addDays } = req.body || {};
+  const { name, ownerName, phone, apiKey, adminPin, active, expiresAt, suspendMessage, addDays, monthlyFee, graceDays, billingDay } = req.body || {};
 
   if (typeof name === 'string' && name.trim()) tenant.name = name.trim();
   if (typeof ownerName === 'string') tenant.ownerName = ownerName.trim();
@@ -1128,22 +1277,28 @@ app.put('/api/admin/tenants/:id', verifySuperAdmin, (req, res) => {
   if (typeof apiKey === 'string' && apiKey.trim()) tenant.apiKey = apiKey.trim();
   if (typeof adminPin === 'string' && adminPin.trim()) tenant.adminPin = adminPin.trim();
   if (typeof active === 'boolean') tenant.active = active;
-  if (typeof expiresAt === 'string') tenant.expiresAt = expiresAt.trim();
-  if (typeof suspendMessage === 'string' && suspendMessage.trim()) tenant.suspendMessage = suspendMessage.trim();
+  if (monthlyFee !== undefined && !isNaN(parseFloat(monthlyFee))) tenant.monthlyFee = Number(parseFloat(monthlyFee).toFixed(2));
+  if (graceDays !== undefined && !isNaN(parseInt(graceDays, 10))) tenant.graceDays = Math.max(0, parseInt(graceDays, 10));
+  if (billingDay !== undefined && !isNaN(parseInt(billingDay, 10))) tenant.billingDay = Math.min(31, Math.max(1, parseInt(billingDay, 10)));
+  if (typeof expiresAt === 'string' && expiresAt.trim()) tenant.expiresAt = expiresAt.trim();
+  if (typeof suspendMessage === 'string') tenant.suspendMessage = suspendMessage.trim();
 
-  // Botón rápido "+30 días" de renovación mensual
+  // Botón rápido "+30 días" heredado (ahora suma 1 mes calendario exacto si addDays === 30)
   if (typeof addDays === 'number' && addDays > 0) {
     const todayPeru = getPeruDateString();
     const baseDateStr = (tenant.expiresAt && tenant.expiresAt >= todayPeru) ? tenant.expiresAt : todayPeru;
-    const baseDate = new Date(`${baseDateStr}T12:00:00Z`);
-    baseDate.setUTCDate(baseDate.getUTCDate() + addDays);
-    tenant.expiresAt = baseDate.toISOString().slice(0, 10);
+    if (addDays === 30) {
+      tenant.expiresAt = addExactCalendarMonths(baseDateStr, 1, tenant.billingDay || parseInt(baseDateStr.split('-')[2], 10));
+    } else {
+      const baseDate = new Date(`${baseDateStr}T12:00:00Z`);
+      baseDate.setUTCDate(baseDate.getUTCDate() + addDays);
+      tenant.expiresAt = baseDate.toISOString().slice(0, 10);
+    }
     tenant.active = true;
   }
 
   saveDatabase(tenant);
 
-  // Notificar en tiempo real a las cajeras de ese negocio si cambió su estado de licencia
   const license = evaluateTenantLicense(tenant);
   notifySseClients(tenant.id, 'license_status', {
     active: license.valid,
@@ -1160,6 +1315,85 @@ app.put('/api/admin/tenants/:id', verifySuperAdmin, (req, res) => {
 
   console.log(`🔧 [SUPER-ADMIN] Negocio actualizado: ${tenant.id} | Activo: ${tenant.active} | Vence: ${tenant.expiresAt}`);
   res.json({ success: true, tenant, licenseValid: license.valid });
+});
+
+// Registrar Pago de Mensualidad (+1 Mes Calendario Exacto) y Emitir Comprobante Digital Oficial
+app.post('/api/admin/tenants/:id/pay', verifySuperAdmin, (req, res) => {
+  const tenantId = normalizeTenantId(req.params.id);
+  const tenant = database.tenants[tenantId];
+  if (!tenant) {
+    return res.status(404).json({ success: false, message: 'Negocio no encontrado.' });
+  }
+
+  const { amount, method, months, note, operationRef } = req.body || {};
+  const paidMonths = (months && !isNaN(parseInt(months, 10))) ? Math.max(1, parseInt(months, 10)) : 1;
+  const paidAmount = (amount !== undefined && !isNaN(parseFloat(amount)))
+    ? Number(parseFloat(amount).toFixed(2))
+    : Number(((tenant.monthlyFee || 30) * paidMonths).toFixed(2));
+
+  const todayPeru = getPeruDateString();
+  const billingDay = tenant.billingDay || (tenant.expiresAt ? parseInt(tenant.expiresAt.split('-')[2], 10) : parseInt(todayPeru.split('-')[2], 10));
+  const periodFrom = (tenant.expiresAt && tenant.expiresAt >= todayPeru) ? tenant.expiresAt : todayPeru;
+  const periodTo = addExactCalendarMonths(periodFrom, paidMonths, billingDay);
+
+  if (!Array.isArray(tenant.billingHistory)) tenant.billingHistory = [];
+
+  // Generar correlativo global limpio: BC-2026-0001
+  const totalReceipts = Object.values(database.tenants).reduce(
+    (sum, t) => sum + (Array.isArray(t.billingHistory) ? t.billingHistory.length : 0),
+    0
+  );
+  const year = todayPeru.slice(0, 4);
+  const receiptNo = `BC-${year}-${String(totalReceipts + 1).padStart(4, '0')}`;
+
+  const receipt = {
+    receiptNo,
+    tenantId: tenant.id,
+    businessName: tenant.name,
+    ownerName: tenant.ownerName || tenant.name,
+    amount: paidAmount,
+    currency: 'PEN',
+    months: paidMonths,
+    method: (method || 'Yape').trim(),
+    operationRef: (operationRef || '').trim(),
+    note: (note || `Renovación mensual BlasCode POS (${paidMonths} mes${paidMonths > 1 ? 'es' : ''})`).trim(),
+    periodFrom,
+    periodTo,
+    paidAt: new Date().toISOString(),
+    paidDatePeru: todayPeru
+  };
+
+  tenant.billingHistory.unshift(receipt);
+  tenant.expiresAt = periodTo;
+  tenant.billingDay = billingDay;
+  tenant.active = true;
+  saveDatabase(tenant);
+
+  // Reactivar en vivo a todos los celulares y PC de ese negocio
+  const license = evaluateTenantLicense(tenant);
+  notifySseClients(tenant.id, 'license_status', {
+    active: license.valid,
+    reason: license.reason,
+    message: '¡Pago confirmado! Tu servicio BlasCode POS ha sido reactivado con éxito.',
+    expiresAt: tenant.expiresAt
+  });
+  io.to(`tenant:${tenant.id}`).emit('license_status', {
+    active: license.valid,
+    reason: license.reason,
+    message: '¡Pago confirmado! Tu servicio BlasCode POS ha sido reactivado.',
+    expiresAt: tenant.expiresAt
+  });
+
+  const origin = getPublicBaseOrigin(req);
+  const receiptUrl = `${origin}/comprobante/${encodeURIComponent(receiptNo)}`;
+  console.log(`🧾 [COMPROBANTE][${tenant.id}] ${receiptNo} | S/ ${paidAmount.toFixed(2)} (${receipt.method}) | Nuevo vencimiento: ${periodTo}`);
+
+  res.status(201).json({
+    success: true,
+    receipt,
+    receiptUrl,
+    tenant
+  });
 });
 
 app.delete('/api/admin/tenants/:id', verifySuperAdmin, (req, res) => {

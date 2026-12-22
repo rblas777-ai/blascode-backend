@@ -7,7 +7,6 @@
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <style>
     body {
       background: #e2e8f0;
@@ -89,22 +88,8 @@
       border: 1.5px dashed #16a34a;
       border-radius: 12px;
       padding: 14px;
-      margin: 14px 0;
+      margin: 14px 0 8px;
       text-align: center;
-    }
-    .qr-verify-box {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      padding: 10px;
-      background: #ffffff;
-      border: 1.5px solid #cbd5e1;
-      border-radius: 12px;
-    }
-    .qr-verify-box img {
-      display: block;
-      width: 124px;
-      height: 124px;
     }
     .ticket-foot {
       font-size: 0.75rem;
@@ -200,12 +185,6 @@
           <div class="total-paper-box">
             <div class="small fw-bold text-success text-uppercase" style="letter-spacing: 0.8px;">Total Pagado</div>
             <div class="fs-2 fw-bold text-success lh-1 mt-1" id="rAmount">S/ 30.00</div>
-          </div>
-
-          <!-- QR DE VERIFICACIÓN OFICIAL (GARANTIZADO EN FOTO PNG) -->
-          <div class="text-center my-2">
-            <div id="ticketQrBox" class="qr-verify-box mb-1"></div>
-            <div class="ticket-foot">Escanea el QR para verificar autenticidad en línea</div>
           </div>
 
           <hr class="ticket-divider">
@@ -341,62 +320,6 @@
       });
     }
 
-    // Genera el QR y lo fija como <img> PNG base64 real para que SIEMPRE salga nítido en html2canvas
-    function renderCrispQrImage(text) {
-      return new Promise((resolve) => {
-        const qrBox = document.getElementById('ticketQrBox');
-        if (!qrBox || !window.QRCode) return resolve();
-
-        const tempDiv = document.createElement('div');
-        tempDiv.style.position = 'fixed';
-        tempDiv.style.left = '-9999px';
-        document.body.appendChild(tempDiv);
-
-        new QRCode(tempDiv, {
-          text,
-          width: 240,
-          height: 240,
-          colorDark: '#0f172a',
-          colorLight: '#ffffff',
-          correctLevel: QRCode.CorrectLevel.M
-        });
-
-        setTimeout(() => {
-          try {
-            const qrCanvas = tempDiv.querySelector('canvas');
-            const qrImgOrig = tempDiv.querySelector('img');
-            let dataUrl = '';
-            if (qrCanvas) {
-              dataUrl = qrCanvas.toDataURL('image/png');
-            } else if (qrImgOrig && qrImgOrig.src) {
-              dataUrl = qrImgOrig.src;
-            }
-            document.body.removeChild(tempDiv);
-
-            if (dataUrl) {
-              qrBox.innerHTML = '';
-              const finalImg = document.createElement('img');
-              finalImg.alt = 'QR Verificación BlasCode';
-              finalImg.width = 124;
-              finalImg.height = 124;
-              let settled = false;
-              const done = () => { if (!settled) { settled = true; resolve(); } };
-              finalImg.onload = done;
-              finalImg.onerror = done;
-              finalImg.src = dataUrl;
-              qrBox.appendChild(finalImg);
-              setTimeout(done, 400);
-            } else {
-              resolve();
-            }
-          } catch (_e) {
-            try { document.body.removeChild(tempDiv); } catch (_x) {}
-            resolve();
-          }
-        }, 80);
-      });
-    }
-
     async function loadReceipt() {
       const parts = window.location.pathname.split('/').filter(Boolean);
       const receiptNo = decodeURIComponent(parts[parts.length - 1] || '');
@@ -435,10 +358,7 @@
         }
 
         document.getElementById('receiptWrapper').classList.remove('d-none');
-        await Promise.all([
-          processTransparentLogo(),
-          renderCrispQrImage(window.location.href)
-        ]);
+        await processTransparentLogo();
       } catch (err) {
         document.getElementById('loadingBox').classList.add('d-none');
         document.getElementById('errorText').textContent = 'Error conectando con el servidor.';

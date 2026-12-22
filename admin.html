@@ -293,6 +293,10 @@
       <form id="payForm">
         <div class="modal-body">
           <input type="hidden" id="payTenantId">
+          <div class="alert alert-light border py-2 px-3 mb-3 d-flex justify-content-between align-items-center">
+            <span class="small text-muted fw-semibold"><i class="fa-solid fa-hashtag me-1 text-primary"></i> Correlativo a emitir:</span>
+            <span id="payNextReceiptBadge" class="badge bg-primary font-monospace fs-6">BC-2026-0001</span>
+          </div>
           <div class="row g-2 mb-3">
             <div class="col-6">
               <label class="form-label small fw-semibold">Monto Pagado (S/) *</label>
@@ -427,6 +431,7 @@
   let currentDevicesTenantId = '';
   let currentPayBaseFee = 30;
   let currentStatusFilter = 'all';
+  let nextReceiptNoGlobal = '';
 
   document.addEventListener('DOMContentLoaded', () => {
     tenantModalInstance = new bootstrap.Modal(document.getElementById('tenantModal'));
@@ -490,6 +495,7 @@
       if (!data.success) return;
 
       allTenants = data.tenants || [];
+      nextReceiptNoGlobal = data.nextReceiptNo || '';
       document.getElementById('kpiTotal').textContent = allTenants.length;
       document.getElementById('kpiActive').textContent = allTenants.filter(t => t.licenseValid).length;
       document.getElementById('kpiSuspended').textContent = allTenants.filter(t => !t.licenseValid || t.inGracePeriod || t.expiringSoon).length;
@@ -695,6 +701,7 @@
     currentPayBaseFee = Number(t.monthlyFee || 30);
     document.getElementById('payTenantId').value = t.id;
     document.getElementById('payModalTitle').textContent = `${t.name} (${t.id})`;
+    document.getElementById('payNextReceiptBadge').textContent = nextReceiptNoGlobal || 'BC-AUTO';
     document.getElementById('payMonths').value = '1';
     document.getElementById('payAmount').value = currentPayBaseFee.toFixed(2);
     document.getElementById('payMethod').value = 'Yape';
@@ -807,11 +814,27 @@ ${receiptUrl}
           <div class="btn-group btn-group-sm">
             <button class="btn btn-success fw-bold" onclick="sendReceiptWhatsApp('${t.id}','${r.receiptNo}')"><i class="fa-brands fa-whatsapp me-1"></i> WhatsApp</button>
             <a class="btn btn-outline-primary fw-bold" href="/comprobante/${encodeURIComponent(r.receiptNo)}" target="_blank"><i class="fa-solid fa-eye me-1"></i> Ver / PNG</a>
+            <button class="btn btn-outline-danger" title="Eliminar comprobante (prueba)" onclick="deleteReceipt('${t.id}','${r.receiptNo}')"><i class="fa-solid fa-trash"></i></button>
           </div>
         </div>
       `).join('') + '</div>';
     }
     receiptHistoryModalInstance.show();
+  }
+
+  async function deleteReceipt(tenantId, receiptNo) {
+    if (!confirm(`¿Eliminar el comprobante ${receiptNo} de ${tenantId}?\n\nSi era el último correlativo emitido, el contador volverá atrás automáticamente.`)) return;
+    const res = await fetch(`/api/admin/tenants/${encodeURIComponent(tenantId)}/receipts/${encodeURIComponent(receiptNo)}`, {
+      method: 'DELETE',
+      headers: { 'X-Super-Admin-Key': superAdminKey }
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      await loadOverview();
+      openReceiptHistory(tenantId);
+    } else {
+      alert(data.message || 'No se pudo eliminar el comprobante');
+    }
   }
 
   async function toggleTenant(id, active) {

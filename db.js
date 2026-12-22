@@ -62,11 +62,35 @@ async function initCloudDb(database) {
       console.log(`🐘 PostgreSQL Nube inicializado y sembrado con ${Object.keys(database.tenants).length} negocios.`);
     }
 
-    const metaRes = await pool.query("SELECT data FROM blascode_meta WHERE key = 'appRelease'");
-    if (metaRes.rows.length > 0 && metaRes.rows[0].data) {
-      database.appRelease = metaRes.rows[0].data;
+    const metaRes = await pool.query("SELECT key, data FROM blascode_meta WHERE key IN ('appRelease', 'receiptCounters')");
+    const metaMap = {};
+    for (const row of metaRes.rows) {
+      metaMap[row.key] = row.data;
+    }
+    if (metaMap.appRelease) {
+      database.appRelease = metaMap.appRelease;
     } else if (database.appRelease) {
       await persistMeta('appRelease', database.appRelease);
+    }
+
+    if (metaMap.receiptCounters && typeof metaMap.receiptCounters === 'object') {
+      database.receiptCounters = metaMap.receiptCounters;
+    } else {
+      database.receiptCounters = database.receiptCounters || {};
+      // Sincronizar contador inicial con el máximo existente en todos los negocios
+      for (const t of Object.values(database.tenants || {})) {
+        for (const r of (Array.isArray(t.billingHistory) ? t.billingHistory : [])) {
+          const m = String(r.receiptNo || '').match(/^BC-(\d{4})-(\d+)$/i);
+          if (m) {
+            const yr = m[1];
+            const num = parseInt(m[2], 10) || 0;
+            if (num > (database.receiptCounters[yr] || 0)) {
+              database.receiptCounters[yr] = num;
+            }
+          }
+        }
+      }
+      await persistMeta('receiptCounters', database.receiptCounters);
     }
 
     dbConnected = true;

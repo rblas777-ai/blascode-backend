@@ -132,6 +132,9 @@ function loadDatabase() {
         updatedAt: new Date().toISOString()
       };
     }
+    if (!rawParsed.receiptCounters || typeof rawParsed.receiptCounters !== 'object') {
+      rawParsed.receiptCounters = {};
+    }
     if (!rawParsed.tenants[DEFAULT_TENANT_ID]) {
       rawParsed.tenants[DEFAULT_TENANT_ID] = createDefaultTenantRecord(
         DEFAULT_TENANT_ID,
@@ -151,6 +154,7 @@ function loadDatabase() {
   console.log('🔄 Migrando database.json automáticamente a arquitectura Multi-Negocio v2...');
   return {
     version: 2,
+    receiptCounters: {},
     appRelease: {
       versionCode: 3,
       versionName: '2.0.0',
@@ -191,9 +195,63 @@ function saveDatabase(changedTenant = null, metaChanged = false) {
   if (changedTenant) {
     persistTenant(changedTenant);
   }
-  if (metaChanged && database.appRelease) {
-    persistMeta('appRelease', database.appRelease);
+  if (metaChanged) {
+    if (database.appRelease) persistMeta('appRelease', database.appRelease);
+    if (database.receiptCounters) persistMeta('receiptCounters', database.receiptCounters);
   }
+}
+
+// Correlativos de comprobantes por año (persistentes en PostgreSQL, 0 duplicados)
+function getMaxExistingReceiptNumber(year) {
+  let maxNum = 0;
+  const rx = new RegExp(`^BC-${year}-(\\d+)$`, 'i');
+  for (const t of Object.values(database.tenants || {})) {
+    for (const r of (Array.isArray(t.billingHistory) ? t.billingHistory : [])) {
+      const m = String(r.receiptNo || '').match(rx);
+      if (m) {
+        const n = parseInt(m[1], 10) || 0;
+        if (n > maxNum) maxNum = n;
+      }
+    }
+  }
+  return maxNum;
+}
+
+function receiptNoExists(receiptNo) {
+  const target = String(receiptNo || '').toUpperCase();
+  for (const t of Object.values(database.tenants || {})) {
+    if ((Array.isArray(t.billingHistory) ? t.billingHistory : []).some(r => String(r.receiptNo || '').toUpperCase() === target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function peekNextReceiptNo(year) {
+  if (!database.receiptCounters || typeof database.receiptCounters !== 'object') {
+    database.receiptCounters = {};
+  }
+  const stored = parseInt(database.receiptCounters[year], 10) || 0;
+  const existing = getMaxExistingReceiptNumber(year);
+  let nextNum = Math.max(stored, existing) + 1;
+  while (receiptNoExists(`BC-${year}-${String(nextNum).padStart(4, '0')}`)) {
+    nextNum++;
+  }
+  return `BC-${year}-${String(nextNum).padStart(4, '0')}`;
+}
+
+function allocateNextReceiptNo(year) {
+  if (!database.receiptCounters || typeof database.receiptCounters !== 'object') {
+    database.receiptCounters = {};
+  }
+  const stored = parseInt(database.receiptCounters[year], 10) || 0;
+  const existing = getMaxExistingReceiptNumber(year);
+  let nextNum = Math.max(stored, existing) + 1;
+  while (receiptNoExists(`BC-${year}-${String(nextNum).padStart(4, '0')}`)) {
+    nextNum++;
+  }
+  database.receiptCounters[year] = nextNum;
+  return `BC-${year}-${String(nextNum).padStart(4, '0')}`;
 }
 
 const database = loadDatabase();
@@ -1197,6 +1255,7 @@ app.get('/api/admin/overview', verifySuperAdmin, (req, res) => {
     success: true,
     serverTime: new Date().toISOString(),
     todayPeru,
+    nextReceiptNo: peekNextReceiptNo(todayPeru.slice(0, 4)),
     defaultTenantId: DEFAULT_TENANT_ID,
     totalCashiersOnline: sseClients.length,
     mrrTotal,
@@ -1338,13 +1397,9 @@ app.post('/api/admin/tenants/:id/pay', verifySuperAdmin, (req, res) => {
 
   if (!Array.isArray(tenant.billingHistory)) tenant.billingHistory = [];
 
-  // Generar correlativo global limpio: BC-2026-0001
-  const totalReceipts = Object.values(database.tenants).reduce(
-    (sum, t) => sum + (Array.isArray(t.billingHistory) ? t.billingHistory.length : 0),
-    0
-  );
+  // Generar correlativo persistente por año (BC-2026-0001, BC-2026-0002...) con 0 duplicados
   const year = todayPeru.slice(0, 4);
-  const receiptNo = `BC-${year}-${String(totalReceipts + 1).padStart(4, '0')}`;
+  const receiptNo = allocateNextReceiptNo(year);
 
   const receipt = {
     receiptNo,
@@ -1367,7 +1422,7 @@ app.post('/api/admin/tenants/:id/pay', verifySuperAdmin, (req, res) => {
   tenant.expiresAt = periodTo;
   tenant.billingDay = billingDay;
   tenant.active = true;
-  saveDatabase(tenant);
+  saveDatabase(tenant, true);
 
   // Reactivar en vivo a todos los celulares y PC de ese negocio
   const license = evaluateTenantLicense(tenant);
@@ -1392,7 +1447,51 @@ app.post('/api/admin/tenants/:id/pay', verifySuperAdmin, (req, res) => {
     success: true,
     receipt,
     receiptUrl,
+    nextReceiptNo: peekNextReceiptNo(year),
     tenant
+  });
+});
+
+// Eliminar un comprobante de prueba y ajustar el correlativo automáticamente si era el último emitido
+app.delete('/api/admin/tenants/:id/receipts/:receiptNo', verifySuperAdmin, (req, res) => {
+  const tenantId = normalizeTenantId(req.params.id);
+  const tenant = database.tenants[tenantId];
+  if (!tenant) {
+    return res.status(404).json({ success: false, message: 'Negocio no encontrado.' });
+  }
+  const targetNo = decodeURIComponent(req.params.receiptNo || '').trim().toUpperCase();
+  const list = Array.isArray(tenant.billingHistory) ? tenant.billingHistory : [];
+  const idx = list.findIndex(r => String(r.receiptNo || '').toUpperCase() === targetNo);
+  if (idx === -1) {
+    return res.status(404).json({ success: false, message: 'Comprobante no encontrado.' });
+  }
+
+  list.splice(idx, 1);
+  tenant.billingHistory = list;
+
+  // Si el comprobante eliminado era el último del correlativo de su año, retroceder al máximo real existente para no dejar huecos
+  const m = targetNo.match(/^BC-(\d{4})-(\d+)$/i);
+  let metaChanged = false;
+  if (m) {
+    const yr = m[1];
+    const deletedNum = parseInt(m[2], 10) || 0;
+    if (!database.receiptCounters || typeof database.receiptCounters !== 'object') {
+      database.receiptCounters = {};
+    }
+    const currentCounter = parseInt(database.receiptCounters[yr], 10) || 0;
+    if (deletedNum >= currentCounter) {
+      database.receiptCounters[yr] = Math.max(getMaxExistingReceiptNumber(yr), Math.max(0, currentCounter - 1));
+      metaChanged = true;
+    }
+  }
+
+  saveDatabase(tenant, metaChanged);
+  const todayYear = getPeruDateString().slice(0, 4);
+  console.log(`🗑️ [COMPROBANTE][${tenant.id}] Eliminado: ${targetNo} | Próximo correlativo: ${peekNextReceiptNo(todayYear)}`);
+  res.json({
+    success: true,
+    deleted: targetNo,
+    nextReceiptNo: peekNextReceiptNo(todayYear)
   });
 });
 

@@ -1204,6 +1204,319 @@ app.put('/api/admin/app-release', verifySuperAdmin, (req, res) => {
   res.json({ success: true, appRelease: database.appRelease });
 });
 
+// =========================================================================
+// GENERADOR DE KIT PC POR CLIENTE (DESCARGAS 1-CLIC DESDE /ADMIN)
+// =========================================================================
+function getPublicBaseOrigin(req) {
+  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https').toString().split(',')[0].trim();
+  const host = req.get('host') || 'blascode-backend.onrender.com';
+  return `${proto}://${host}`;
+}
+
+function safeWinName(str) {
+  return String(str || 'BlasCode')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9 _-]/g, '')
+    .trim()
+    .slice(0, 40) || 'BlasCode';
+}
+
+function buildClientAccessTxt(tenant, origin) {
+  const panelUrl = `${origin}/?tenant=${encodeURIComponent(tenant.id)}`;
+  const webhookUrl = `${origin}/api/webhook/payment`;
+  const apkUrl = `${origin}/descargar-apk`;
+  return [
+    '================================================================================',
+    `   FICHA DE ACCESOS Y CONFIGURACION — ${tenant.name.toUpperCase()}`,
+    '   Sistema BlasCode POS & Alertas Yape / Plin en Tiempo Real',
+    '================================================================================',
+    '',
+    `Negocio            : ${tenant.name}`,
+    `Dueno / Titular    : ${tenant.ownerName || tenant.name}`,
+    `Codigo de Negocio  : ${tenant.id}`,
+    `Licencia vigente   : ${tenant.expiresAt || 'Activa'}`,
+    '',
+    '--------------------------------------------------------------------------------',
+    '1. ACCESOS EN LA NUBE (24/7)',
+    '--------------------------------------------------------------------------------',
+    `* Panel Web POS (abrir en PC o celular):`,
+    `  ${panelUrl}`,
+    '',
+    `* Descargar Aplicativo Android (APK Oficial):`,
+    `  ${apkUrl}`,
+    '',
+    `* URL Remota 4G/5G (para el APK):`,
+    `  ${webhookUrl}`,
+    '',
+    `* Clave Secreta (X-Api-Key):`,
+    `  ${tenant.apiKey}`,
+    '',
+    `* PIN de Administrador del APK:`,
+    `  ${tenant.adminPin || ADMIN_PIN}`,
+    '',
+    '--------------------------------------------------------------------------------',
+    '2. PASOS RAPIDOS EN LOS CELULARES',
+    '--------------------------------------------------------------------------------',
+    '1) Instalar Lector-Yape-Plin-POS.apk en el celular del Dueno y de la Cajera.',
+    `2) En Modo Dueno -> Desbloquear (PIN ${tenant.adminPin || ADMIN_PIN}) -> colocar:`,
+    `   - Codigo de Negocio : ${tenant.id}`,
+    `   - URL Remota        : ${webhookUrl}`,
+    `   - Clave Secreta     : ${tenant.apiKey}`,
+    '   (O simplemente escanear el Codigo QR del Panel Web POS).',
+    '3) En el celular de la Cajera -> elegir Modo Cajera y colocar su nombre/turno.',
+    '',
+    '--------------------------------------------------------------------------------',
+    'SOPORTE TECNICO OFICIAL — BLASCODE PERU',
+    'Roberto Blas | WhatsApp: +51 940 787 433',
+    '================================================================================',
+    ''
+  ].join('\r\n');
+}
+
+// 1. Descargar Ficha de Accesos (.txt) a medida del cliente
+app.get('/api/admin/tenants/:id/download/access-txt', verifySuperAdmin, (req, res) => {
+  const tenant = database.tenants[normalizeTenantId(req.params.id)];
+  if (!tenant) return res.status(404).send('Negocio no encontrado');
+  const origin = getPublicBaseOrigin(req);
+  const content = buildClientAccessTxt(tenant, origin);
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="ACCESOS_${tenant.id}.txt"`);
+  res.send(content);
+});
+
+// 2. Descargar Instalador 1-Clic de App de Escritorio POS (.bat sin Node ni Firewall)
+app.get('/api/admin/tenants/:id/download/pos-app', verifySuperAdmin, (req, res) => {
+  const tenant = database.tenants[normalizeTenantId(req.params.id)];
+  if (!tenant) return res.status(404).send('Negocio no encontrado');
+  const origin = getPublicBaseOrigin(req);
+  const panelUrl = `${origin}/?tenant=${encodeURIComponent(tenant.id)}`;
+  const winBiz = safeWinName(tenant.name);
+  const accessTxtB64 = Buffer.from(buildClientAccessTxt(tenant, origin), 'utf-8').toString('base64');
+
+  const bat = [
+    '@echo off',
+    `title Instalador BlasCode POS — ${winBiz}`,
+    'color 0B',
+    'echo ====================================================================',
+    `echo   INSTALADOR RAPIDO BLASCODE POS — ${winBiz.toUpperCase()} (${tenant.id})`,
+    'echo ====================================================================',
+    'echo.',
+    'echo [1/2] Creando acceso directo de App de Escritorio en tu Escritorio...',
+    `powershell -NoProfile -ExecutionPolicy Bypass -Command "` +
+      `$desktop = [Environment]::GetFolderPath('Desktop'); ` +
+      `$url = '${panelUrl}'; ` +
+      `$edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'; ` +
+      `$edge64 = 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'; ` +
+      `$chrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'; ` +
+      `$browser = if (Test-Path $chrome) { $chrome } elseif (Test-Path $edge) { $edge } elseif (Test-Path $edge64) { $edge64 } else { '' }; ` +
+      `$ws = New-Object -ComObject WScript.Shell; ` +
+      `$lnk = $ws.CreateShortcut((Join-Path $desktop 'BlasCode POS - ${winBiz}.lnk')); ` +
+      `if ($browser -ne '') { $lnk.TargetPath = $browser; $lnk.Arguments = '--app=' + $url; $lnk.IconLocation = $browser + ',0'; } else { $lnk.TargetPath = $url; }; ` +
+      `$lnk.Description = 'Panel POS Yape y Plin — ${winBiz}'; ` +
+      `$lnk.Save(); ` +
+      `[System.IO.File]::WriteAllBytes((Join-Path $desktop 'ACCESOS_${tenant.id}.txt'), [Convert]::FromBase64String('${accessTxtB64}'));"`,
+    'echo [2/2] Abriendo Panel POS de tu negocio...',
+    `if exist "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" ( start "" "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --app=${panelUrl} ) else if exist "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" ( start "" "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --app=${panelUrl} ) else ( start "" "${panelUrl}" )`,
+    'echo.',
+    'echo ====================================================================',
+    `echo   LISTO! Se creo en tu Escritorio:`,
+    `echo   - BlasCode POS - ${winBiz} (acceso directo en modo App)`,
+    `echo   - ACCESOS_${tenant.id}.txt (resumen de claves)`,
+    'echo ====================================================================',
+    'pause',
+    ''
+  ].join('\r\n');
+
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Disposition', `attachment; filename="INSTALAR_POS_${tenant.id}.bat"`);
+  res.send(bat);
+});
+
+// 3. Descargar Conector Automatico para MarketSYS.exe (Puente Nube -> localhost:3000 sin Firewall ni Cloudflare)
+app.get('/api/admin/tenants/:id/download/marketsys-bridge', verifySuperAdmin, (req, res) => {
+  const tenant = database.tenants[normalizeTenantId(req.params.id)];
+  if (!tenant) return res.status(404).send('Negocio no encontrado');
+  const origin = getPublicBaseOrigin(req);
+  const winBiz = safeWinName(tenant.name);
+
+  // Mini puente Node.js SIN dependencias externas (solo http/https nativo) que enlaza Render -> localhost:3000 para MarketSYS.exe
+  const bridgeJs = `// Conector Local BlasCode POS (Nube -> localhost:3000 para MarketSYS.exe)
+// Negocio: ${tenant.name} (${tenant.id})
+const http = require('http');
+const https = require('https');
+
+const CLOUD_ORIGIN = ${JSON.stringify(origin)};
+const TENANT_ID = ${JSON.stringify(tenant.id)};
+const API_KEY = ${JSON.stringify(tenant.apiKey)};
+const LOCAL_PORT = 3000;
+
+let state = { licenseValid: true, sales: [], payments: [], cajeraActive: true };
+
+function fetchCloud(path, method = 'GET', bodyObj = null) {
+  return new Promise((resolve) => {
+    const fullUrl = new URL(path, CLOUD_ORIGIN);
+    const lib = fullUrl.protocol === 'https:' ? https : http;
+    const payload = bodyObj ? JSON.stringify(bodyObj) : null;
+    const req = lib.request(fullUrl, {
+      method,
+      headers: {
+        'X-Tenant-Id': TENANT_ID,
+        'X-Api-Key': API_KEY,
+        ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {})
+      }
+    }, res => {
+      let data = '';
+      res.on('data', c => data += c);
+      res.on('end', () => {
+        try { resolve({ status: res.statusCode, json: JSON.parse(data) }); }
+        catch (e) { resolve({ status: res.statusCode, json: { success: false } }); }
+      });
+    });
+    req.on('error', () => resolve({ status: 503, json: { success: false } }));
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function syncAllFromCloud() {
+  const [pRes, sRes] = await Promise.all([
+    fetchCloud('/api/payments?tenant=' + encodeURIComponent(TENANT_ID)),
+    fetchCloud('/api/sales?tenant=' + encodeURIComponent(TENANT_ID))
+  ]);
+  if (pRes.status === 200 && pRes.json.payments) state.payments = pRes.json.payments;
+  if (sRes.status === 200 && sRes.json.sales) state.sales = sRes.json.sales;
+}
+
+function connectCloudStream() {
+  const streamUrl = new URL('/api/payments/stream?tenant=' + encodeURIComponent(TENANT_ID) + '&apiKey=' + encodeURIComponent(API_KEY) + '&deviceId=PC-MARKETSYS-' + encodeURIComponent(TENANT_ID) + '&deviceName=' + encodeURIComponent('PC MarketSYS ' + TENANT_ID), CLOUD_ORIGIN);
+  const lib = streamUrl.protocol === 'https:' ? https : http;
+  console.log('[CONECTOR] Conectando con Nube BlasCode:', CLOUD_ORIGIN, 'Negocio:', TENANT_ID);
+  const req = lib.get(streamUrl, { headers: { Accept: 'text/event-stream', 'X-Tenant-Id': TENANT_ID, 'X-Api-Key': API_KEY } }, res => {
+    let buffer = '';
+    let currentEvent = null;
+    res.on('data', chunk => {
+      buffer += chunk.toString();
+      const lines = buffer.split(/\\r?\\n/);
+      buffer = lines.pop();
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('event:')) currentEvent = trimmed.slice(6).trim();
+        else if (trimmed.startsWith('data:')) {
+          try {
+            const data = JSON.parse(trimmed.slice(5).trim());
+            if (currentEvent === 'init') {
+              state.licenseValid = data.licenseValid !== false;
+              if (Array.isArray(data.payments)) state.payments = data.payments;
+              syncAllFromCloud();
+            } else if (currentEvent === 'license_status') {
+              state.licenseValid = data.active !== false;
+            } else if (currentEvent === 'device_revoked') {
+              state.licenseValid = false;
+              state.payments = [];
+              state.sales = [];
+            } else if (currentEvent === 'payment_received' && state.licenseValid && data.payment) {
+              state.payments.unshift(data.payment);
+              if (state.payments.length > 200) state.payments.pop();
+              syncAllFromCloud();
+            }
+          } catch (e) {}
+          currentEvent = null;
+        }
+      }
+    });
+    res.on('end', () => setTimeout(connectCloudStream, 4000));
+  });
+  req.on('error', () => setTimeout(connectCloudStream, 5000));
+}
+
+const localServer = http.createServer(async (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+
+  if (!state.licenseValid && !req.url.startsWith('/api/health')) {
+    res.writeHead(403);
+    return res.end(JSON.stringify({ success: false, licenseExpired: true, message: 'Licencia BlasCode POS suspendida o vencida.' }));
+  }
+
+  if (req.url.startsWith('/api/health')) {
+    return res.end(JSON.stringify({ status: 'ok', blascodePos: true, bridgeMode: true, tenantId: TENANT_ID, licenseValid: state.licenseValid, port: LOCAL_PORT }));
+  }
+  if (req.url.startsWith('/api/payments') && req.method === 'GET') {
+    return res.end(JSON.stringify({ success: true, tenantId: TENANT_ID, payments: state.payments }));
+  }
+  if (req.url.startsWith('/api/sales') && req.method === 'GET') {
+    return res.end(JSON.stringify({ success: true, tenantId: TENANT_ID, sales: state.sales }));
+  }
+  if (req.url.startsWith('/api/sales') && req.method === 'POST') {
+    let body = '';
+    req.on('data', c => body += c);
+    req.on('end', async () => {
+      try {
+        const fwd = await fetchCloud('/api/sales?tenant=' + encodeURIComponent(TENANT_ID), 'POST', JSON.parse(body || '{}'));
+        await syncAllFromCloud();
+        res.writeHead(fwd.status);
+        res.end(JSON.stringify(fwd.json));
+      } catch (e) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false }));
+      }
+    });
+    return;
+  }
+  res.writeHead(200);
+  res.end(JSON.stringify({ success: true, service: 'BlasCode MarketSYS Bridge', tenantId: TENANT_ID }));
+});
+
+localServer.listen(LOCAL_PORT, '127.0.0.1', () => {
+  console.log('Conector MarketSYS activo en http://localhost:' + LOCAL_PORT + ' -> ' + TENANT_ID);
+  connectCloudStream();
+});
+`;
+
+  const bridgeB64 = Buffer.from(bridgeJs, 'utf-8').toString('base64');
+  const dirName = `C:\\BlasCode_Conector_${tenant.id}`;
+
+  const bat = [
+    '@echo off',
+    `title Instalador Conector MarketSYS — ${winBiz}`,
+    'color 0A',
+    'echo ====================================================================',
+    `echo   CONECTOR NUBE -> MarketSYS.exe (${winBiz} - ${tenant.id})`,
+    'echo ====================================================================',
+    'echo.',
+    'where node >nul 2>&1',
+    'if errorlevel 1 (',
+    '  echo [ERROR] Node.js no esta instalado en esta PC.',
+    '  echo Instala primero node-v26.13.0-x64.msi o descargalo de https://nodejs.org',
+    '  pause',
+    '  exit /b 1',
+    ')',
+    `if not exist "${dirName}" mkdir "${dirName}"`,
+    'echo [1/3] Instalando puente sincronizador en la nube (cero Firewall, cero Cloudflare)...',
+    `powershell -NoProfile -ExecutionPolicy Bypass -Command "[System.IO.File]::WriteAllBytes('${dirName}\\puente_nube.js', [Convert]::FromBase64String('${bridgeB64}'))"`,
+    'echo [2/3] Configurando arranque automatico silencioso al encender Windows...',
+    `> "${dirName}\\INICIAR_CONECTOR_SILENCIOSO.vbs" echo Set WshShell = CreateObject("WScript.Shell")`,
+    `>> "${dirName}\\INICIAR_CONECTOR_SILENCIOSO.vbs" echo WshShell.Run "cmd /c node ""${dirName}\\puente_nube.js""", 0, False`,
+    `copy /Y "${dirName}\\INICIAR_CONECTOR_SILENCIOSO.vbs" "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\BlasCode_Conector_${tenant.id}.vbs" >nul`,
+    'echo [3/3] Iniciando conector en segundo plano ahora mismo...',
+    'taskkill /F /IM node.exe >nul 2>&1',
+    `wscript "${dirName}\\INICIAR_CONECTOR_SILENCIOSO.vbs"`,
+    'echo.',
+    'echo ====================================================================',
+    `echo   CONECTOR ACTIVO 24/7 PARA ${winBiz.toUpperCase()} (${tenant.id})`,
+    'echo   MarketSYS.exe ya recibe los pagos de Yape/Plin desde la nube en',
+    'echo   http://localhost:3000 sin abrir puertos ni usar Cloudflare.',
+    'echo ====================================================================',
+    'pause',
+    ''
+  ].join('\r\n');
+
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Disposition', `attachment; filename="INSTALAR_CONECTOR_MARKETSYS_${tenant.id}.bat"`);
+  res.send(bat);
+});
+
 // 5b. Baliza UDP de Autodescubrimiento en Red Local
 function startUdpDiscoveryBeacon() {
   try {

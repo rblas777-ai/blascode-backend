@@ -259,6 +259,44 @@
   </div>
 </div>
 
+<!-- MODAL KIT PC POR CLIENTE (DESCARGAS 1-CLIC) -->
+<div class="modal fade" id="pcKitModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header bg-primary text-white">
+        <h5 class="modal-title fw-bold"><i class="fa-solid fa-desktop me-2"></i> Kit PC — <span id="pcKitTitle"></span></h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-muted mb-3">
+          Descarga archivos ya preconfigurados exclusivamente para este cliente (con su código y clave incrustados):
+        </p>
+        <div class="d-grid gap-2">
+          <a id="dlPosAppBtn" href="#" class="btn btn-primary text-start p-3">
+            <div class="fw-bold"><i class="fa-solid fa-window-maximize me-2"></i> 1. App de Escritorio POS (1-Clic)</div>
+            <div class="small opacity-75">Crea ícono en el Escritorio en modo App. Sin Node.js, sin Firewall, sin Cloudflare.</div>
+          </a>
+          <a id="dlMarketSysBtn" href="#" class="btn btn-outline-dark text-start p-3">
+            <div class="fw-bold"><i class="fa-solid fa-plug me-2"></i> 2. Conector Automático para MarketSYS.exe</div>
+            <div class="small text-muted">Puente silencioso Nube → localhost:3000 con arranque automático 24/7 en Windows.</div>
+          </a>
+          <a id="dlAccessTxtBtn" href="#" class="btn btn-outline-success text-start p-3">
+            <div class="fw-bold"><i class="fa-solid fa-file-lines me-2"></i> 3. Ficha de Accesos y Claves (.TXT)</div>
+            <div class="small text-muted">Resumen listo para entregar o archivar con URLs, Código, Clave y PIN del cliente.</div>
+          </a>
+        </div>
+        <div class="alert alert-light border small mt-3 mb-0">
+          <i class="fa-solid fa-shield-halved text-success me-1"></i>
+          <strong>Control total:</strong> si suspendes a este negocio en el Panel Maestro, el POS de su PC también se bloqueará automáticamente.
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cerrar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- MODAL QR Y ACCESOS DEL NEGOCIO -->
 <div class="modal fade" id="accessModal" tabindex="-1">
   <div class="modal-dialog modal-dialog-centered">
@@ -286,12 +324,14 @@
   let tenantModalInstance = null;
   let accessModalInstance = null;
   let devicesModalInstance = null;
+  let pcKitModalInstance = null;
   let currentDevicesTenantId = '';
 
   document.addEventListener('DOMContentLoaded', () => {
     tenantModalInstance = new bootstrap.Modal(document.getElementById('tenantModal'));
     accessModalInstance = new bootstrap.Modal(document.getElementById('accessModal'));
     devicesModalInstance = new bootstrap.Modal(document.getElementById('devicesModal'));
+    pcKitModalInstance = new bootstrap.Modal(document.getElementById('pcKitModal'));
 
     if (superAdminKey) {
       verifyAndEnter(superAdminKey);
@@ -432,6 +472,7 @@
               <button class="btn btn-success" title="Enviar recordatorio de cobranza por WhatsApp" onclick="sendBillingWhatsApp('${t.id}')"><i class="fa-brands fa-whatsapp"></i></button>
               ${toggleBtn}
               <button class="btn btn-outline-info text-dark" title="Gestionar / Expulsar Cajeras" onclick="openDevicesModal('${t.id}')"><i class="fa-solid fa-users"></i></button>
+              <button class="btn btn-outline-primary" title="Descargar Kit PC para este cliente" onclick="openPcKitModal('${t.id}')"><i class="fa-solid fa-desktop"></i></button>
               <button class="btn btn-outline-primary" title="Ver QR y Accesos" onclick="openAccessModal('${t.id}')"><i class="fa-solid fa-qrcode"></i></button>
               <a class="btn btn-outline-dark" title="Abrir Panel POS del cliente" href="/?tenant=${encodeURIComponent(t.id)}" target="_blank"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>
               <button class="btn btn-outline-secondary" title="Editar negocio" onclick="openEditModal('${t.id}')"><i class="fa-solid fa-pen"></i></button>
@@ -584,6 +625,16 @@ Puedes renovar tu mensualidad por Yape o Plin al *940 787 433* para mantener tu 
     const fullUrl = raw.startsWith('http') ? raw : `${window.location.origin}${raw.startsWith('/') ? raw : '/' + raw}`;
     navigator.clipboard.writeText(fullUrl);
     alert(`✅ Enlace de descarga copiado para WhatsApp:\n${fullUrl}`);
+  }
+
+  function openPcKitModal(tenantId) {
+    const t = allTenants.find(x => x.id === tenantId);
+    document.getElementById('pcKitTitle').textContent = t ? `${t.name} (${tenantId})` : tenantId;
+    const keyParam = `key=${encodeURIComponent(superAdminKey)}`;
+    document.getElementById('dlPosAppBtn').href = `/api/admin/tenants/${encodeURIComponent(tenantId)}/download/pos-app?${keyParam}`;
+    document.getElementById('dlMarketSysBtn').href = `/api/admin/tenants/${encodeURIComponent(tenantId)}/download/marketsys-bridge?${keyParam}`;
+    document.getElementById('dlAccessTxtBtn').href = `/api/admin/tenants/${encodeURIComponent(tenantId)}/download/access-txt?${keyParam}`;
+    pcKitModalInstance.show();
   }
 
   async function openDevicesModal(tenantId) {

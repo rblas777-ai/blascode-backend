@@ -7,81 +7,115 @@
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <style>
     body {
-      background: #eef2f7;
+      background: #e2e8f0;
       font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
       color: #0f172a;
       min-height: 100vh;
-      padding: 24px 12px 48px;
+      padding: 22px 12px 48px;
     }
     .receipt-shell {
-      max-width: 540px;
+      max-width: 440px;
       margin: 0 auto;
     }
-    .receipt-card {
-      background: #ffffff;
-      border-radius: 20px;
-      overflow: hidden;
-      box-shadow: 0 18px 45px rgba(15, 23, 42, 0.12);
-      border: 1px solid #e2e8f0;
+    /* Contenedor con padding blanco/suave para que la foto PNG salga limpia y enmarcada */
+    .ticket-export-wrap {
+      padding: 12px;
+      background: #e2e8f0;
+      border-radius: 16px;
     }
-    .receipt-header {
-      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
-      color: #ffffff;
-      padding: 26px 24px 22px;
+    .paper-ticket {
+      background: #fffefb;
+      border: 1px solid #cbd5e1;
+      border-top: 6px solid #0f172a;
+      border-bottom: 6px solid #0f172a;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16);
       position: relative;
+      padding: 24px 22px 20px;
     }
-    .logo-wrap {
-      background: #ffffff;
-      padding: 8px 14px;
-      border-radius: 12px;
-      display: inline-block;
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+    .sawtooth-bar {
+      width: 100%;
+      height: 10px;
+      background-image: linear-gradient(135deg, #cbd5e1 25%, transparent 25%),
+                        linear-gradient(225deg, #cbd5e1 25%, transparent 25%);
+      background-position: 0 0;
+      background-size: 14px 14px;
+      opacity: 0.35;
+      margin: -24px -22px 16px -22px;
+      width: calc(100% + 44px);
     }
-    .paid-stamp {
+    .ticket-brand-logo {
+      max-height: 46px;
+      object-fit: contain;
+    }
+    .ticket-divider {
+      border: none;
+      border-top: 1.5px dashed #94a3b8;
+      margin: 14px 0;
+    }
+    .ticket-title {
+      font-weight: 800;
+      letter-spacing: 1px;
+      font-size: 0.85rem;
+      color: #0f172a;
+    }
+    .paid-pill {
       display: inline-flex;
       align-items: center;
       gap: 6px;
       background: #dcfce7;
       color: #166534;
-      border: 1.5px solid #22c55e;
+      border: 1.5px solid #16a34a;
       font-weight: 800;
       font-size: 0.78rem;
-      letter-spacing: 0.8px;
-      padding: 5px 12px;
+      letter-spacing: 1px;
+      padding: 4px 14px;
       border-radius: 999px;
     }
-    .amount-box {
-      background: linear-gradient(135deg, #f0fdf4 0%, #ecfeff 100%);
-      border: 1.5px solid #bbf7d0;
-      border-radius: 14px;
-      padding: 16px;
-      text-align: center;
-    }
-    .detail-row {
+    .ticket-row {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
-      padding: 9px 0;
-      border-bottom: 1px dashed #e2e8f0;
-      gap: 12px;
-      font-size: 0.92rem;
+      gap: 10px;
+      font-size: 0.88rem;
+      padding: 4px 0;
     }
-    .detail-row:last-child { border-bottom: none; }
-    .detail-label { color: #64748b; font-weight: 500; }
-    .detail-value { color: #0f172a; font-weight: 700; text-align: right; }
-    .receipt-footer {
-      background: #f8fafc;
-      border-top: 1px solid #e2e8f0;
-      padding: 16px 24px;
-      font-size: 0.78rem;
+    .ticket-label {
+      color: #475569;
+      font-weight: 500;
+    }
+    .ticket-val {
+      color: #0f172a;
+      font-weight: 700;
+      text-align: right;
+    }
+    .total-paper-box {
+      background: #f0fdf4;
+      border: 1.5px dashed #16a34a;
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin: 12px 0;
+      text-align: center;
+    }
+    .qr-verify-box {
+      display: inline-block;
+      padding: 8px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+    }
+    .ticket-foot {
+      font-size: 0.75rem;
       color: #64748b;
+      line-height: 1.45;
     }
     @media print {
       body { background: #ffffff; padding: 0; }
+      .ticket-export-wrap { background: #ffffff; padding: 0; }
       .no-print { display: none !important; }
-      .receipt-card { box-shadow: none; border: 1px solid #cbd5e1; }
+      .paper-ticket { box-shadow: none; }
     }
   </style>
 </head>
@@ -89,7 +123,7 @@
   <div class="receipt-shell">
     <div id="loadingBox" class="text-center py-5 text-muted">
       <div class="spinner-border text-primary mb-2" role="status"></div>
-      <div>Cargando comprobante digital oficial...</div>
+      <div>Generando ticket oficial BlasCode...</div>
     </div>
 
     <div id="errorBox" class="alert alert-danger d-none text-center shadow-sm">
@@ -98,92 +132,113 @@
     </div>
 
     <div id="receiptWrapper" class="d-none">
-      <!-- TARJETA EXPORTABLE A PNG / PDF -->
-      <div id="receiptCard" class="receipt-card">
-        <div class="receipt-header">
-          <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
-            <div>
-              <div class="logo-wrap mb-2">
-                <img src="/logo_blascode.png" alt="BlasCode" height="36" crossorigin="anonymous">
-              </div>
-              <div class="fw-bold fs-6 mt-1">BlasCode Perú</div>
-              <div class="small opacity-75">Soluciones POS &amp; Alertas Yape / Plin 24/7</div>
-            </div>
-            <div class="text-end">
-              <div class="paid-stamp mb-2"><i class="fa-solid fa-circle-check"></i> PAGADO</div>
-              <div class="small opacity-75">COMPROBANTE DIGITAL</div>
-              <div class="fw-bold font-monospace fs-6" id="rReceiptNo">BC-2026-0001</div>
-            </div>
-          </div>
-        </div>
+      <!-- BOLETA / TICKET DE PAPEL EXPORTABLE A FOTO PNG -->
+      <div id="ticketCaptureArea" class="ticket-export-wrap">
+        <div class="paper-ticket">
+          <div class="sawtooth-bar"></div>
 
-        <div class="p-4">
-          <div class="amount-box mb-4">
-            <div class="small text-uppercase fw-bold text-success" style="letter-spacing: 0.8px;">Importe Total Pagado</div>
-            <div class="display-6 fw-bold text-success mb-0" id="rAmount">S/ 30.00</div>
-            <div class="small text-muted mt-1" id="rMethodLine">Pagado vía Yape</div>
+          <!-- CABECERA EMPRESA + LOGO -->
+          <div class="text-center">
+            <img src="/logo_blascode.png" alt="BlasCode Perú" class="ticket-brand-logo mb-2" crossorigin="anonymous">
+            <div class="fw-bold fs-6 text-uppercase">BLASCODE PERÚ</div>
+            <div class="small text-muted">Soluciones POS &amp; Alertas Yape / Plin 24/7</div>
+            <div class="small text-muted">WhatsApp Soporte: +51 940 787 433 • Lima, Perú</div>
           </div>
 
-          <div class="mb-3">
-            <div class="detail-row">
-              <span class="detail-label">Negocio / Cliente</span>
-              <span class="detail-value" id="rBusinessName">-</span>
-            </div>
-            <div class="detail-row">
-              <span class="detail-label">Código de Tienda</span>
-              <span class="detail-value font-monospace text-primary" id="rTenantId">-</span>
-            </div>
-            <div class="detail-row">
-              <span class="detail-label">Titular</span>
-              <span class="detail-value" id="rOwnerName">-</span>
-            </div>
-            <div class="detail-row">
-              <span class="detail-label">Concepto</span>
-              <span class="detail-value" id="rNote">-</span>
-            </div>
-            <div class="detail-row">
-              <span class="detail-label">Periodo Cubierto</span>
-              <span class="detail-value text-success" id="rPeriod">-</span>
-            </div>
-            <div class="detail-row">
-              <span class="detail-label">Próximo Vencimiento</span>
-              <span class="detail-value" id="rNextDue">-</span>
-            </div>
-            <div class="detail-row">
-              <span class="detail-label">Fecha de Emisión</span>
-              <span class="detail-value" id="rPaidAt">-</span>
-            </div>
-            <div class="detail-row d-none" id="rRefRow">
-              <span class="detail-label">Nro. Operación / Ref</span>
-              <span class="detail-value font-monospace" id="rOpRef">-</span>
-            </div>
-          </div>
-        </div>
+          <hr class="ticket-divider">
 
-        <div class="receipt-footer text-center">
-          <div class="fw-semibold text-dark mb-1">¡Gracias por confiar en BlasCode POS!</div>
-          <div>Soporte Ejecutivo: Roberto Blas • WhatsApp: +51 940 787 433 • Lima, Perú</div>
-          <div class="mt-1 opacity-75">Constancia digital generada y verificada en la nube BlasCode.</div>
+          <!-- NÚMERO Y SELLO -->
+          <div class="text-center mb-2">
+            <div class="ticket-title text-uppercase">COMPROBANTE DE PAGO DIGITAL</div>
+            <div class="font-monospace fw-bold fs-5 text-primary my-1" id="rReceiptNo">BC-2026-0001</div>
+            <div class="paid-pill"><i class="fa-solid fa-circle-check"></i> PAGO VERIFICADO</div>
+          </div>
+
+          <hr class="ticket-divider">
+
+          <!-- DATOS DEL CLIENTE Y SERVICIO -->
+          <div class="ticket-row">
+            <span class="ticket-label">Fecha Emisión:</span>
+            <span class="ticket-val" id="rPaidAt">-</span>
+          </div>
+          <div class="ticket-row">
+            <span class="ticket-label">Cliente / Negocio:</span>
+            <span class="ticket-val" id="rBusinessName">-</span>
+          </div>
+          <div class="ticket-row">
+            <span class="ticket-label">Código Tienda:</span>
+            <span class="ticket-val font-monospace text-primary" id="rTenantId">-</span>
+          </div>
+          <div class="ticket-row">
+            <span class="ticket-label">Titular:</span>
+            <span class="ticket-val" id="rOwnerName">-</span>
+          </div>
+
+          <hr class="ticket-divider">
+
+          <!-- DETALLE DEL CONCEPTO -->
+          <div class="ticket-row">
+            <span class="ticket-label">Concepto:</span>
+            <span class="ticket-val" id="rNote">-</span>
+          </div>
+          <div class="ticket-row">
+            <span class="ticket-label">Periodo Activo:</span>
+            <span class="ticket-val text-success" id="rPeriod">-</span>
+          </div>
+          <div class="ticket-row">
+            <span class="ticket-label">Próx. Vencimiento:</span>
+            <span class="ticket-val" id="rNextDue">-</span>
+          </div>
+          <div class="ticket-row">
+            <span class="ticket-label">Medio de Pago:</span>
+            <span class="ticket-val" id="rMethod">-</span>
+          </div>
+          <div class="ticket-row d-none" id="rRefRow">
+            <span class="ticket-label">Nro. Operación:</span>
+            <span class="ticket-val font-monospace" id="rOpRef">-</span>
+          </div>
+
+          <!-- TOTAL RESALTADO -->
+          <div class="total-paper-box">
+            <div class="small fw-bold text-success text-uppercase" style="letter-spacing: 0.8px;">Total Pagado</div>
+            <div class="fs-2 fw-bold text-success lh-1 mt-1" id="rAmount">S/ 30.00</div>
+          </div>
+
+          <!-- QR DE VERIFICACIÓN OFICIAL -->
+          <div class="text-center my-2">
+            <div id="ticketQrBox" class="qr-verify-box mb-1"></div>
+            <div class="ticket-foot">Escanea el QR para verificar autenticidad en línea</div>
+          </div>
+
+          <hr class="ticket-divider">
+
+          <div class="text-center ticket-foot">
+            <div class="fw-bold text-dark">¡Gracias por su preferencia y puntualidad!</div>
+            <div>Representación digital emitida por <strong>BlasCode POS</strong></div>
+          </div>
         </div>
       </div>
 
-      <!-- BOTONES DE ACCIÓN (NO SE IMPRIMEN NI SALEN EN LA IMAGEN) -->
+      <!-- BOTONES DE ACCIÓN (NO APARECEN EN LA FOTO NI EN PDF) -->
       <div class="no-print d-grid gap-2 mt-3">
-        <button class="btn btn-success btn-lg fw-bold shadow-sm" onclick="sendViaWhatsApp()">
-          <i class="fa-brands fa-whatsapp me-2"></i> Enviar Comprobante por WhatsApp
+        <button id="btnCopyPhoto" class="btn btn-success btn-lg fw-bold shadow-sm" onclick="copyTicketPhoto()">
+          <i class="fa-regular fa-copy me-2"></i> Copiar Foto Ticket (Ctrl+V en WhatsApp)
         </button>
         <div class="row g-2">
           <div class="col-6">
             <button class="btn btn-primary w-100 fw-bold" onclick="downloadAsImage()">
-              <i class="fa-solid fa-image me-1"></i> Descargar Imagen (PNG)
+              <i class="fa-solid fa-image me-1"></i> Descargar Foto
             </button>
           </div>
           <div class="col-6">
-            <button class="btn btn-outline-dark w-100 fw-bold" onclick="window.print()">
-              <i class="fa-solid fa-print me-1"></i> Imprimir / PDF
+            <button class="btn btn-outline-success w-100 fw-bold" onclick="shareOrWhatsApp()">
+              <i class="fa-brands fa-whatsapp me-1"></i> Enviar WhatsApp
             </button>
           </div>
         </div>
+        <button class="btn btn-outline-dark btn-sm fw-semibold" onclick="window.print()">
+          <i class="fa-solid fa-print me-1"></i> Imprimir / Guardar en PDF
+        </button>
       </div>
     </div>
   </div>
@@ -215,21 +270,36 @@
         const r = data.receipt;
         const b = data.business;
 
-        document.title = `Comprobante ${r.receiptNo} — ${b.name} | BlasCode POS`;
+        document.title = `Ticket ${r.receiptNo} — ${b.name} | BlasCode POS`;
         document.getElementById('rReceiptNo').textContent = r.receiptNo;
         document.getElementById('rAmount').textContent = `S/ ${Number(r.amount || 0).toFixed(2)}`;
-        document.getElementById('rMethodLine').textContent = `Pagado vía ${r.method || 'Yape'}`;
+        document.getElementById('rMethod').textContent = r.method || 'Yape';
         document.getElementById('rBusinessName').textContent = b.name;
         document.getElementById('rTenantId').textContent = b.id;
         document.getElementById('rOwnerName').textContent = b.ownerName || b.name;
         document.getElementById('rNote').textContent = r.note || 'Renovación mensual BlasCode POS';
         document.getElementById('rPeriod').textContent = `${fmtDate(r.periodFrom)} al ${fmtDate(r.periodTo)}`;
         document.getElementById('rNextDue').textContent = fmtDate(r.periodTo);
-        document.getElementById('rPaidAt').textContent = r.paidAt ? new Date(r.paidAt).toLocaleString('es-PE') : fmtDate(r.paidDatePeru);
+        document.getElementById('rPaidAt').textContent = r.paidAt
+          ? new Date(r.paidAt).toLocaleString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+          : fmtDate(r.paidDatePeru);
 
         if (r.operationRef) {
           document.getElementById('rOpRef').textContent = r.operationRef;
           document.getElementById('rRefRow').classList.remove('d-none');
+        }
+
+        const qrBox = document.getElementById('ticketQrBox');
+        qrBox.innerHTML = '';
+        if (window.QRCode) {
+          new QRCode(qrBox, {
+            text: window.location.href,
+            width: 96,
+            height: 96,
+            colorDark: '#0f172a',
+            colorLight: '#ffffff',
+            correctLevel: QRCode.CorrectLevel.M
+          });
         }
 
         document.getElementById('receiptWrapper').classList.remove('d-none');
@@ -240,25 +310,74 @@
       }
     }
 
-    async function downloadAsImage() {
-      const card = document.getElementById('receiptCard');
-      if (!card || !window.html2canvas) return;
-      const canvas = await html2canvas(card, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
-      const link = document.createElement('a');
-      const no = receiptData?.receipt?.receiptNo || 'Comprobante_BlasCode';
-      link.download = `Comprobante_${no}.png`;
-      link.href = canvas.toDataURL('image/png');
-      link.click();
+    async function renderTicketBlob() {
+      const area = document.getElementById('ticketCaptureArea');
+      const canvas = await html2canvas(area, { scale: 2, useCORS: true, backgroundColor: '#e2e8f0' });
+      return new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
     }
 
-    function sendViaWhatsApp() {
+    async function copyTicketPhoto() {
+      const btn = document.getElementById('btnCopyPhoto');
+      const original = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-2"></i> Generando foto...';
+      try {
+        const blob = await renderTicketBlob();
+        if (navigator.clipboard && window.ClipboardItem) {
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          btn.innerHTML = '<i class="fa-solid fa-check me-2"></i> ¡Foto Copiada! Pega con Ctrl+V en WhatsApp';
+          setTimeout(() => { btn.innerHTML = original; btn.disabled = false; }, 3500);
+          return;
+        }
+        // Si el navegador (ej. móvil) no permite copiar imagen, usar Compartir Foto o descargar
+        await downloadBlob(blob);
+      } catch (err) {
+        await downloadAsImage();
+      } finally {
+        if (btn.disabled) {
+          btn.innerHTML = original;
+          btn.disabled = false;
+        }
+      }
+    }
+
+    async function downloadBlob(blob) {
+      const no = receiptData?.receipt?.receiptNo || 'BlasCode';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.download = `Ticket_${no}.png`;
+      a.href = url;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    async function downloadAsImage() {
+      const blob = await renderTicketBlob();
+      await downloadBlob(blob);
+    }
+
+    async function shareOrWhatsApp() {
       if (!receiptData) return;
       const r = receiptData.receipt;
       const b = receiptData.business;
+
+      // En celular Android/iOS, intentar compartir directamente la FOTO PNG a WhatsApp
+      try {
+        const blob = await renderTicketBlob();
+        const file = new File([blob], `Ticket_${r.receiptNo}.png`, { type: 'image/png' });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          await navigator.share({
+            files: [file],
+            title: `Comprobante ${r.receiptNo}`,
+            text: `✅ Comprobante Digital ${r.receiptNo} — ${b.name} (S/ ${Number(r.amount).toFixed(2)})`
+          });
+          return;
+        }
+      } catch (_e) {}
+
+      // En PC: abrir WhatsApp Web con resumen + enlace oficial
       const rawPhone = (b.phone || '').replace(/\D/g, '');
       const phone = rawPhone.length === 9 ? `51${rawPhone}` : rawPhone;
-      const url = window.location.href;
-
       const msg =
 `✅ *COMPROBANTE DE PAGO DIGITAL — BLASCODE POS*
 ━━━━━━━━━━━━━━━━━━━━━━
@@ -268,8 +387,8 @@
 📅 *Periodo:* ${fmtDate(r.periodFrom)} al ${fmtDate(r.periodTo)}
 🟢 *Estado:* ACTIVO 24/7 hasta el *${fmtDate(r.periodTo)}*
 ━━━━━━━━━━━━━━━━━━━━━━
-🔗 *Ver / Descargar tu Comprobante Oficial con Logo:*
-${url}
+🔗 *Ver / Descargar Ticket Oficial con Logo:*
+${window.location.href}
 
 ¡Muchas gracias por tu pago y confianza en *BlasCode Perú*! 🙌`;
 

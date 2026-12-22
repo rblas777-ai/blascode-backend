@@ -233,6 +233,32 @@
   </div>
 </div>
 
+<!-- MODAL GESTIÓN / EXPULSIÓN DE CAJERAS -->
+<div class="modal fade" id="devicesModal" tabindex="-1">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header bg-dark text-white">
+        <h5 class="modal-title fw-bold"><i class="fa-solid fa-users-gear me-2"></i> Cajeras / Dispositivos — <span id="devModalTitle"></span></h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="alert alert-light border small d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+          <div>
+            <strong>Expulsión Remota Inmediata:</strong> Al expulsar un celular, se desconecta en &lt; 1 segundo, deja de recibir notificaciones y borra el historial de la tienda en ese teléfono.
+          </div>
+          <button class="btn btn-danger btn-sm fw-bold" onclick="rotateTenantKeyFromModal()">
+            <i class="fa-solid fa-key me-1"></i> Rotar Clave (Expulsar a Todas)
+          </button>
+        </div>
+        <div id="devicesListContainer"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cerrar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- MODAL QR Y ACCESOS DEL NEGOCIO -->
 <div class="modal fade" id="accessModal" tabindex="-1">
   <div class="modal-dialog modal-dialog-centered">
@@ -259,10 +285,13 @@
   let allTenants = [];
   let tenantModalInstance = null;
   let accessModalInstance = null;
+  let devicesModalInstance = null;
+  let currentDevicesTenantId = '';
 
   document.addEventListener('DOMContentLoaded', () => {
     tenantModalInstance = new bootstrap.Modal(document.getElementById('tenantModal'));
     accessModalInstance = new bootstrap.Modal(document.getElementById('accessModal'));
+    devicesModalInstance = new bootstrap.Modal(document.getElementById('devicesModal'));
 
     if (superAdminKey) {
       verifyAndEnter(superAdminKey);
@@ -369,6 +398,9 @@
       let statusBadge = '<span class="badge bg-success">ACTIVA</span>';
       if (!t.active) statusBadge = '<span class="badge bg-danger">SUSPENDIDA</span>';
       else if (!t.licenseValid) statusBadge = '<span class="badge bg-warning text-dark">VENCIDA</span>';
+      else if (typeof t.daysRemaining === 'number' && t.daysRemaining <= 5) {
+        statusBadge = `<span class="badge bg-warning text-dark">⏳ Vence en ${t.daysRemaining === 0 ? 'HOY' : t.daysRemaining + 'd'}</span>`;
+      }
 
       const toggleBtn = t.active
         ? `<button class="btn btn-outline-danger btn-sm" title="Suspender servicio" onclick="toggleTenant('${t.id}', false)"><i class="fa-solid fa-ban"></i></button>`
@@ -397,7 +429,9 @@
           <td class="text-end">
             <div class="btn-group btn-group-sm">
               <button class="btn btn-outline-success" title="Renovar +30 días" onclick="renewTenant('${t.id}')">+30d</button>
+              <button class="btn btn-success" title="Enviar recordatorio de cobranza por WhatsApp" onclick="sendBillingWhatsApp('${t.id}')"><i class="fa-brands fa-whatsapp"></i></button>
               ${toggleBtn}
+              <button class="btn btn-outline-info text-dark" title="Gestionar / Expulsar Cajeras" onclick="openDevicesModal('${t.id}')"><i class="fa-solid fa-users"></i></button>
               <button class="btn btn-outline-primary" title="Ver QR y Accesos" onclick="openAccessModal('${t.id}')"><i class="fa-solid fa-qrcode"></i></button>
               <a class="btn btn-outline-dark" title="Abrir Panel POS del cliente" href="/?tenant=${encodeURIComponent(t.id)}" target="_blank"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>
               <button class="btn btn-outline-secondary" title="Editar negocio" onclick="openEditModal('${t.id}')"><i class="fa-solid fa-pen"></i></button>
@@ -498,6 +532,26 @@
     loadOverview();
   }
 
+  function sendBillingWhatsApp(id) {
+    const t = allTenants.find(x => x.id === id);
+    if (!t) return;
+    const rawPhone = (t.phone || '').replace(/\D/g, '');
+    const phone = rawPhone.length === 9 ? `51${rawPhone}` : rawPhone;
+    const statusText = !t.licenseValid
+      ? `se encuentra vencido desde el *${t.expiresAt || 'recientemente'}*`
+      : `vence el *${t.expiresAt || 'próximamente'}*`;
+    const msg =
+`Hola ${t.ownerName || t.name} 👋, te saluda *Roberto Blas (BlasCode POS)*.
+Te recordamos amablemente que el servicio de Alertas Yape/Plin de *${t.name}* (${t.id}) ${statusText}.
+
+Puedes renovar tu mensualidad por Yape o Plin al *940 787 433* para mantener tu servicio activo 24/7 sin interrupciones. ¡Muchas gracias por tu confianza! 🙏`;
+
+    const url = phone
+      ? `https://api.whatsapp.com/send?phone=${phone}&text=${encodeURIComponent(msg)}`
+      : `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
+    window.open(url, '_blank');
+  }
+
   function openAccessModal(id) {
     const t = allTenants.find(x => x.id === id);
     if (!t) return;
@@ -530,6 +584,88 @@
     const fullUrl = raw.startsWith('http') ? raw : `${window.location.origin}${raw.startsWith('/') ? raw : '/' + raw}`;
     navigator.clipboard.writeText(fullUrl);
     alert(`✅ Enlace de descarga copiado para WhatsApp:\n${fullUrl}`);
+  }
+
+  async function openDevicesModal(tenantId) {
+    currentDevicesTenantId = tenantId;
+    const t = allTenants.find(x => x.id === tenantId);
+    document.getElementById('devModalTitle').textContent = t ? `${t.name} (${tenantId})` : tenantId;
+    devicesModalInstance.show();
+    await loadDevicesForModal(tenantId);
+  }
+
+  async function loadDevicesForModal(tenantId) {
+    const box = document.getElementById('devicesListContainer');
+    box.innerHTML = '<div class="text-center py-3 text-muted">Cargando dispositivos...</div>';
+    try {
+      const res = await fetch(`/api/devices?tenant=${encodeURIComponent(tenantId)}`, {
+        headers: { 'X-Super-Admin-Key': superAdminKey, 'X-Tenant-Id': tenantId }
+      });
+      const data = await res.json();
+      const devs = data.devices || [];
+
+      if (devs.length === 0) {
+        box.innerHTML = `<div class="text-center py-4 text-muted">
+          No hay celulares cajeras registrados aún con APK v2.1+.
+          ${data.legacyOnlineCount > 0 ? `<div class="mt-2 small text-info">(${data.legacyOnlineCount} celular(es) conectado(s) con versión anterior — actualiza a v2.1.0 o usa "Rotar Clave").</div>` : ''}
+        </div>`;
+        return;
+      }
+
+      box.innerHTML = `<div class="list-group">` + devs.map(d => {
+        const statusBadge = d.revoked
+          ? '<span class="badge bg-danger">EXPULSADO / BLOQUEADO</span>'
+          : (d.online ? '<span class="badge bg-success">EN LÍNEA</span>' : '<span class="badge bg-secondary">Desconectado</span>');
+        const actionBtn = d.revoked
+          ? `<button class="btn btn-sm btn-outline-success fw-bold" onclick="restoreDevice('${tenantId}','${d.deviceId}')"><i class="fa-solid fa-rotate-left me-1"></i> Re-autorizar</button>`
+          : `<button class="btn btn-sm btn-danger fw-bold" onclick="revokeDevice('${tenantId}','${d.deviceId}','${escapeHtml(d.deviceName)}')"><i class="fa-solid fa-user-slash me-1"></i> Expulsar</button>`;
+        return `
+          <div class="list-group-item d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+              <div class="fw-bold">${escapeHtml(d.deviceName)} ${statusBadge}</div>
+              <div class="small text-muted font-monospace">ID: ${d.deviceId} • Última conexión: ${d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString('es-PE') : '-'}</div>
+            </div>
+            <div>${actionBtn}</div>
+          </div>
+        `;
+      }).join('') + `</div>`;
+    } catch (e) {
+      box.innerHTML = '<div class="alert alert-danger">Error consultando dispositivos.</div>';
+    }
+  }
+
+  async function revokeDevice(tenantId, deviceId, deviceName) {
+    if (!confirm(`¿Seguro que deseas EXPULSAR a "${deviceName}"?\n\nDejará de recibir pagos inmediatamente y se borrará el historial de la tienda en ese celular.`)) return;
+    await fetch(`/api/devices/${encodeURIComponent(deviceId)}/revoke?tenant=${encodeURIComponent(tenantId)}`, {
+      method: 'POST',
+      headers: { 'X-Super-Admin-Key': superAdminKey, 'X-Tenant-Id': tenantId }
+    });
+    await loadDevicesForModal(tenantId);
+    loadOverview();
+  }
+
+  async function restoreDevice(tenantId, deviceId) {
+    await fetch(`/api/devices/${encodeURIComponent(deviceId)}/restore?tenant=${encodeURIComponent(tenantId)}`, {
+      method: 'POST',
+      headers: { 'X-Super-Admin-Key': superAdminKey, 'X-Tenant-Id': tenantId }
+    });
+    await loadDevicesForModal(tenantId);
+    loadOverview();
+  }
+
+  async function rotateTenantKeyFromModal() {
+    if (!currentDevicesTenantId) return;
+    if (!confirm(`⚠️ ¿Rotar la clave secreta de ${currentDevicesTenantId}?\n\nEsto expulsará de inmediato a TODAS las cajeras actuales y generará una nueva clave (deberás escanear el nuevo QR en las cajeras autorizadas).`)) return;
+    const res = await fetch(`/api/devices/rotate-key?tenant=${encodeURIComponent(currentDevicesTenantId)}`, {
+      method: 'POST',
+      headers: { 'X-Super-Admin-Key': superAdminKey, 'X-Tenant-Id': currentDevicesTenantId }
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      alert(`✅ Clave renovada: ${data.newApiKey}\nCajeras expulsadas: ${data.kickedNow}`);
+      await loadDevicesForModal(currentDevicesTenantId);
+      loadOverview();
+    }
   }
 
   function copyAccessText() {

@@ -205,29 +205,48 @@ function resolveTenant(req, allowDefaultFallback = true) {
   return null;
 }
 
+// Calcular días restantes hasta vencimiento de licencia (en hora Perú UTC-5)
+function getDaysUntilExpiry(expiresAt) {
+  if (!expiresAt || !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) return 9999;
+  const todayStr = getPeruDateString();
+  const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
+  const expMs = new Date(`${expiresAt}T00:00:00Z`).getTime();
+  return Math.round((expMs - todayMs) / (24 * 60 * 60 * 1000));
+}
+
 // Verificar si la licencia de un negocio está activa y vigente
 function evaluateTenantLicense(tenant) {
   if (!tenant) {
-    return { valid: false, reason: 'NOT_FOUND', message: 'Código de negocio no encontrado.' };
+    return { valid: false, reason: 'NOT_FOUND', daysRemaining: -1, expiringSoon: false, message: 'Código de negocio no encontrado.' };
   }
+  const daysRemaining = getDaysUntilExpiry(tenant.expiresAt);
   if (!tenant.active) {
     return {
       valid: false,
       reason: 'SUSPENDED',
+      daysRemaining,
+      expiringSoon: false,
       message: tenant.suspendMessage || 'Servicio suspendido. Contacta a soporte BlasCode (+51 940 787 433).'
     };
   }
-  if (tenant.expiresAt && /^\d{4}-\d{2}-\d{2}$/.test(tenant.expiresAt)) {
-    const todayPeru = getPeruDateString();
-    if (todayPeru > tenant.expiresAt) {
-      return {
-        valid: false,
-        reason: 'EXPIRED',
-        message: tenant.suspendMessage || `Licencia vencida el ${tenant.expiresAt}. Contacta a soporte BlasCode (+51 940 787 433).`
-      };
-    }
+  if (daysRemaining < 0) {
+    return {
+      valid: false,
+      reason: 'EXPIRED',
+      daysRemaining,
+      expiringSoon: false,
+      message: tenant.suspendMessage || `Licencia vencida el ${tenant.expiresAt}. Contacta a soporte BlasCode (+51 940 787 433).`
+    };
   }
-  return { valid: true, reason: 'OK', message: 'Licencia activa' };
+  return {
+    valid: true,
+    reason: 'OK',
+    daysRemaining,
+    expiringSoon: daysRemaining >= 0 && daysRemaining <= 3,
+    message: daysRemaining <= 3
+      ? `Tu suscripción BlasCode POS vence en ${daysRemaining === 0 ? 'HOY' : daysRemaining + ' día(s)'} (${tenant.expiresAt}).`
+      : 'Licencia activa'
+  };
 }
 
 // Middleware: autenticar negocio + token + licencia para Webhook
@@ -298,6 +317,74 @@ function getConnectedCashiersCount(tenantId) {
   return sseClients.filter(c => c.tenantId === tenantId).length;
 }
 
+function ensureTenantDevices(tenant) {
+  if (!tenant.devices || typeof tenant.devices !== 'object') {
+    tenant.devices = {};
+  }
+  return tenant.devices;
+}
+
+function normalizeDeviceId(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 48);
+}
+
+// Middleware: permite acceso al Dueño del negocio (X-Api-Key) o al Super-Admin (X-Super-Admin-Key)
+function verifyOwnerOrSuperAdmin(req, res, next) {
+  const tenant = resolveTenant(req, true);
+  if (!tenant) {
+    return res.status(404).json({ success: false, message: 'Negocio no encontrado.' });
+  }
+
+  const superKey = (req.headers['x-super-admin-key'] || (req.query && req.query.key) || '').toString().trim();
+  if (superKey && superKey === SUPER_ADMIN_KEY) {
+    req.tenant = tenant;
+    req.isSuperAdmin = true;
+    return next();
+  }
+
+  const tokenHeader = req.headers['x-api-key'] || req.headers['authorization'];
+  const cleanToken = tokenHeader ? tokenHeader.replace('Bearer ', '').trim() : '';
+  if (cleanToken && cleanToken === tenant.apiKey) {
+    req.tenant = tenant;
+    return next();
+  }
+
+  return res.status(401).json({
+    success: false,
+    message: 'No autorizado: se requiere clave de administrador de la tienda.'
+  });
+}
+
+// Expulsar en tiempo real a un dispositivo específico (o a todos los de un negocio si targetDeviceId === null)
+function disconnectAndRevokeSse(tenantId, targetDeviceId, reason, message) {
+  const payload = `event: device_revoked\ndata: ${JSON.stringify({
+    revoked: true,
+    wipeData: true,
+    reason: reason || 'REVOKED',
+    message: message || 'Tu acceso fue revocado por el dueño de la tienda.'
+  })}\n\n`;
+
+  const remaining = [];
+  let kickedCount = 0;
+
+  for (const client of sseClients) {
+    const sameTenant = client.tenantId === tenantId;
+    const sameDevice = targetDeviceId === null || (client.deviceId && client.deviceId === targetDeviceId);
+    if (sameTenant && sameDevice) {
+      kickedCount++;
+      try {
+        client.res.write(payload);
+        client.res.end();
+      } catch (e) {}
+    } else {
+      remaining.push(client);
+    }
+  }
+  sseClients = remaining;
+  return kickedCount;
+}
+
 // Heartbeat periódico (cada 25 segundos) para mantener vivo Render / Cloudflare y 4G/5G
 setInterval(() => {
   const ping = `: keepalive\n\n`;
@@ -331,7 +418,7 @@ app.get('/api/app/version', (req, res) => {
   });
 });
 
-// Verificar código de negocio, clave y licencia desde el APK
+// Verificar código de negocio, clave, licencia y si el dispositivo fue revocado
 app.get('/api/tenant/verify', (req, res) => {
   const tenant = resolveTenant(req, false) || resolveTenant(req, true);
   if (!tenant) {
@@ -341,12 +428,25 @@ app.get('/api/tenant/verify', (req, res) => {
     });
   }
 
+  const deviceId = normalizeDeviceId(req.headers['x-device-id'] || (req.query && req.query.deviceId) || '');
+  const devices = ensureTenantDevices(tenant);
+  if (deviceId && devices[deviceId] && devices[deviceId].revoked) {
+    return res.status(403).json({
+      success: false,
+      deviceRevoked: true,
+      wipeData: true,
+      message: 'Tu acceso fue revocado por el dueño de la tienda. Este dispositivo ya no tiene autorización.'
+    });
+  }
+
   const tokenHeader = req.headers['x-api-key'] || req.headers['authorization'];
   const cleanToken = tokenHeader ? tokenHeader.replace('Bearer ', '').trim() : '';
   if (cleanToken && cleanToken !== tenant.apiKey) {
     return res.status(401).json({
       success: false,
-      message: 'Clave Secreta incorrecta para este negocio.'
+      deviceRevoked: Boolean(deviceId),
+      wipeData: Boolean(deviceId),
+      message: 'La clave secreta de la tienda fue cambiada o es incorrecta.'
     });
   }
 
@@ -359,8 +459,163 @@ app.get('/api/tenant/verify', (req, res) => {
     licenseValid: license.valid,
     licenseReason: license.reason,
     licenseMessage: license.message,
+    daysRemaining: license.daysRemaining,
+    expiringSoon: license.expiringSoon,
     expiresAt: tenant.expiresAt,
-    cajeraActive: tenant.cajeraActive !== false
+    cajeraActive: tenant.cajeraActive !== false,
+    deviceRevoked: false
+  });
+});
+
+// =========================================================================
+// GESTIÓN Y EXPULSIÓN REMOTA DE CAJERAS / DISPOSITIVOS POR NEGOCIO
+// =========================================================================
+
+// Listar todos los celulares cajeras registrados de este negocio
+app.get('/api/devices', verifyOwnerOrSuperAdmin, (req, res) => {
+  const tenant = req.tenant;
+  const devicesMap = ensureTenantDevices(tenant);
+  const onlineDeviceIds = new Set(
+    sseClients
+      .filter(c => c.tenantId === tenant.id && c.deviceId)
+      .map(c => c.deviceId)
+  );
+  const legacyOnlineCount = sseClients.filter(c => c.tenantId === tenant.id && !c.deviceId).length;
+
+  const list = Object.values(devicesMap)
+    .map(d => ({
+      ...d,
+      online: !d.revoked && onlineDeviceIds.has(d.deviceId)
+    }))
+    .sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      if (a.revoked !== b.revoked) return a.revoked ? 1 : -1;
+      return (b.lastSeenAt || '').localeCompare(a.lastSeenAt || '');
+    });
+
+  res.json({
+    success: true,
+    tenantId: tenant.id,
+    businessName: tenant.name,
+    legacyOnlineCount,
+    devices: list
+  });
+});
+
+// Expulsar / Revocar acceso a una cajera específica en tiempo real (< 1 segundo)
+app.post('/api/devices/:deviceId/revoke', verifyOwnerOrSuperAdmin, (req, res) => {
+  const tenant = req.tenant;
+  const deviceId = normalizeDeviceId(req.params.deviceId);
+  if (!deviceId) {
+    return res.status(400).json({ success: false, message: 'ID de dispositivo inválido.' });
+  }
+
+  const devicesMap = ensureTenantDevices(tenant);
+  const existing = devicesMap[deviceId] || {
+    deviceId,
+    deviceName: (req.body && req.body.deviceName) || 'Dispositivo Cajera',
+    role: 'CASHIER',
+    firstSeenAt: new Date().toISOString()
+  };
+
+  existing.revoked = true;
+  existing.revokedAt = new Date().toISOString();
+  devicesMap[deviceId] = existing;
+  saveDatabase(tenant);
+
+  const kickedNow = disconnectAndRevokeSse(
+    tenant.id,
+    deviceId,
+    'REVOKED',
+    'Tu acceso fue revocado por el dueño de la tienda. Se ha borrado el historial y desconectado el servicio.'
+  );
+
+  io.to(`tenant:${tenant.id}`).emit('devices_updated', { tenantId: tenant.id });
+  console.log(`🚫 [EXPULSIÓN][${tenant.id}] Dispositivo ${deviceId} (${existing.deviceName}) REVOCADO. Desconectados en vivo: ${kickedNow}`);
+
+  res.json({
+    success: true,
+    tenantId: tenant.id,
+    device: existing,
+    kickedNow,
+    message: `Dispositivo ${existing.deviceName} expulsado y bloqueado permanentemente.`
+  });
+});
+
+// Re-autorizar un dispositivo si fue expulsado por error
+app.post('/api/devices/:deviceId/restore', verifyOwnerOrSuperAdmin, (req, res) => {
+  const tenant = req.tenant;
+  const deviceId = normalizeDeviceId(req.params.deviceId);
+  const devicesMap = ensureTenantDevices(tenant);
+
+  if (!devicesMap[deviceId]) {
+    return res.status(404).json({ success: false, message: 'Dispositivo no encontrado.' });
+  }
+
+  devicesMap[deviceId].revoked = false;
+  devicesMap[deviceId].revokedAt = null;
+  saveDatabase(tenant);
+
+  io.to(`tenant:${tenant.id}`).emit('devices_updated', { tenantId: tenant.id });
+  console.log(`✅ [RESTAURAR][${tenant.id}] Dispositivo ${deviceId} re-autorizado.`);
+
+  res.json({
+    success: true,
+    device: devicesMap[deviceId],
+    message: 'Dispositivo re-autorizado correctamente.'
+  });
+});
+
+// Eliminar dispositivo de la lista
+app.delete('/api/devices/:deviceId', verifyOwnerOrSuperAdmin, (req, res) => {
+  const tenant = req.tenant;
+  const deviceId = normalizeDeviceId(req.params.deviceId);
+  const devicesMap = ensureTenantDevices(tenant);
+
+  if (!devicesMap[deviceId]) {
+    return res.status(404).json({ success: false, message: 'Dispositivo no encontrado.' });
+  }
+
+  disconnectAndRevokeSse(tenant.id, deviceId, 'REVOKED', 'Dispositivo eliminado por el dueño.');
+  delete devicesMap[deviceId];
+  saveDatabase(tenant);
+  res.json({ success: true, message: 'Dispositivo eliminado de la lista.' });
+});
+
+// Rotar Clave Secreta de la tienda (expulsa a TODAS las cajeras conectadas de golpe)
+app.post('/api/devices/rotate-key', verifyOwnerOrSuperAdmin, (req, res) => {
+  const tenant = req.tenant;
+  const customKey = req.body && typeof req.body.newApiKey === 'string' ? req.body.newApiKey.trim() : '';
+  const newKey = customKey.length >= 6
+    ? customKey
+    : `BLASCODE_${tenant.id}_${Math.floor(100000 + Math.random() * 900000)}`;
+
+  tenant.apiKey = newKey;
+  // Marcar también todos los dispositivos cajeras actuales como revocados para limpiar historial
+  const devicesMap = ensureTenantDevices(tenant);
+  const nowIso = new Date().toISOString();
+  for (const dev of Object.values(devicesMap)) {
+    dev.revoked = true;
+    dev.revokedAt = nowIso;
+  }
+  saveDatabase(tenant);
+
+  const kickedNow = disconnectAndRevokeSse(
+    tenant.id,
+    null,
+    'KEY_ROTATED',
+    'El dueño rotó la clave de seguridad de la tienda. Todos los celulares anteriores han sido desconectados.'
+  );
+
+  io.to(`tenant:${tenant.id}`).emit('devices_updated', { tenantId: tenant.id });
+  console.log(`🔄 [ROTAR CLAVE][${tenant.id}] Nueva clave generada. Cajeras expulsadas: ${kickedNow}`);
+
+  res.json({
+    success: true,
+    tenantId: tenant.id,
+    newApiKey: newKey,
+    kickedNow,
+    message: `Clave renovada con éxito. Se desconectaron ${kickedNow} cajeras anteriores.`
   });
 });
 
@@ -587,6 +842,10 @@ app.get('/api/payments/stream', (req, res) => {
     return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
   }
 
+  const deviceId = normalizeDeviceId(req.headers['x-device-id'] || (req.query && req.query.deviceId) || '');
+  const deviceName = ((req.headers['x-device-name'] || (req.query && req.query.deviceName) || 'Celular Cajera') + '').trim().slice(0, 60);
+  const providedKey = ((req.headers['x-api-key'] || (req.query && req.query.apiKey) || '') + '').trim();
+
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
@@ -594,17 +853,75 @@ app.get('/api/payments/stream', (req, res) => {
     'Access-Control-Allow-Origin': '*'
   });
 
+  // 1. Si el APK v2.1+ envió apiKey y ya no coincide (clave rotada por el dueño) -> expulsar y borrar
+  if (providedKey && providedKey !== tenant.apiKey) {
+    console.log(`🚫 [STREAM CAJERA][${tenant.id}] Clave inválida/rotada desde ${deviceId || 'sin-id'}. Rechazando.`);
+    res.write(`event: device_revoked\ndata: ${JSON.stringify({
+      revoked: true,
+      wipeData: true,
+      reason: 'KEY_ROTATED',
+      message: 'La clave de la tienda fue cambiada por el dueño. Solicita autorización nuevamente si sigues laborando.'
+    })}\n\n`);
+    res.end();
+    return;
+  }
+
+  // 2. Si envió deviceId, verificar si este celular está expulsado/revocado
+  const devicesMap = ensureTenantDevices(tenant);
+  if (deviceId) {
+    if (devicesMap[deviceId] && devicesMap[deviceId].revoked) {
+      console.log(`🚫 [STREAM CAJERA][${tenant.id}] Intento de conexión bloqueado de dispositivo REVOCADO: ${deviceId}`);
+      res.write(`event: device_revoked\ndata: ${JSON.stringify({
+        revoked: true,
+        wipeData: true,
+        reason: 'REVOKED',
+        message: 'Tu acceso fue revocado por el dueño de la tienda. Este dispositivo no tiene autorización.'
+      })}\n\n`);
+      res.end();
+      return;
+    }
+
+    // Registrar o actualizar presencia del celular Cajera en PostgreSQL
+    const nowIso = new Date().toISOString();
+    const prev = devicesMap[deviceId];
+    devicesMap[deviceId] = {
+      deviceId,
+      deviceName: deviceName || (prev && prev.deviceName) || 'Celular Cajera',
+      role: 'CASHIER',
+      revoked: false,
+      revokedAt: null,
+      firstSeenAt: (prev && prev.firstSeenAt) || nowIso,
+      lastSeenAt: nowIso
+    };
+    // Evitar guardar en disco/BD en cada reconexión rápida si ya estaba igual, salvo nueva entrada o cambio de nombre
+    if (!prev || prev.deviceName !== devicesMap[deviceId].deviceName) {
+      saveDatabase(tenant);
+    }
+  }
+
+  // Si ya había un socket anterior colgado del mismo deviceId, cerrarlo para evitar duplicados fantasma
+  if (deviceId) {
+    sseClients = sseClients.filter(c => {
+      if (c.tenantId === tenant.id && c.deviceId === deviceId) {
+        try { c.res.end(); } catch (e) {}
+        return false;
+      }
+      return true;
+    });
+  }
+
   const clientId = `cajera-${tenant.id}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-  const newClient = { id: clientId, tenantId: tenant.id, res };
+  const newClient = { id: clientId, tenantId: tenant.id, deviceId: deviceId || null, deviceName, res };
   sseClients.push(newClient);
 
   const license = evaluateTenantLicense(tenant);
-  console.log(`📱 [STREAM CAJERA][${tenant.id}] Conectada (${clientId}). En sala: ${getConnectedCashiersCount(tenant.id)}`);
+  console.log(`📱 [STREAM CAJERA][${tenant.id}] Conectada ${deviceName} (${deviceId || 'legacy'}). En sala: ${getConnectedCashiersCount(tenant.id)}`);
 
   res.write(`event: init\ndata: ${JSON.stringify({
     status: 'connected',
     tenantId: tenant.id,
     businessName: tenant.name,
+    deviceId: deviceId || null,
     licenseValid: license.valid,
     licenseMessage: license.message,
     cajeraActive: tenant.cajeraActive !== false,
@@ -621,7 +938,7 @@ app.get('/api/payments/stream', (req, res) => {
 
   req.on('close', () => {
     sseClients = sseClients.filter(c => c.id !== clientId);
-    console.log(`📱 [STREAM CAJERA][${tenant.id}] Desconectada (${clientId}). Restantes en sala: ${getConnectedCashiersCount(tenant.id)}`);
+    console.log(`📱 [STREAM CAJERA][${tenant.id}] Desconectada ${deviceName} (${deviceId || 'legacy'}). Restantes: ${getConnectedCashiersCount(tenant.id)}`);
   });
 });
 
@@ -726,6 +1043,8 @@ app.get('/api/admin/overview', verifySuperAdmin, (req, res) => {
       suspendMessage: t.suspendMessage || '',
       licenseValid: license.valid,
       licenseReason: license.reason,
+      daysRemaining: license.daysRemaining,
+      expiringSoon: license.expiringSoon,
       cajeraActive: t.cajeraActive !== false,
       connectedCashiers: getConnectedCashiersCount(t.id),
       totalPayments: (t.payments || []).length,

@@ -149,26 +149,26 @@
         <div class="row g-2 mb-3" id="salesSummaryCards">
           <div class="col-md-3 col-6">
             <div class="card p-2 bg-white text-center border">
-              <small class="text-secondary fw-bold">Total Cobrado</small>
+              <small class="text-secondary fw-bold">Total Cobrado Hoy</small>
               <span class="fs-5 fw-bold text-success" id="kpiTotalAmount">S/ 0.00</span>
             </div>
           </div>
           <div class="col-md-3 col-6">
             <div class="card p-2 bg-white text-center border">
-              <small class="text-secondary fw-bold">Yape Cobrado</small>
+              <small class="text-secondary fw-bold">Yape Hoy</small>
               <span class="fs-5 fw-bold" style="color: var(--yape-color);" id="kpiYapeAmount">S/ 0.00</span>
             </div>
           </div>
           <div class="col-md-3 col-6">
             <div class="card p-2 bg-white text-center border">
-              <small class="text-secondary fw-bold">Plin Cobrado</small>
+              <small class="text-secondary fw-bold">Plin Hoy</small>
               <span class="fs-5 fw-bold" style="color: var(--plin-color);" id="kpiPlinAmount">S/ 0.00</span>
             </div>
           </div>
           <div class="col-md-3 col-6">
             <div class="card p-2 bg-white text-center border">
-              <small class="text-secondary fw-bold">Ventas Pagadas</small>
-              <span class="fs-5 fw-bold text-dark" id="kpiPaidCount">0 / 0</span>
+              <small class="text-secondary fw-bold">Pagos Recibidos Hoy</small>
+              <span class="fs-5 fw-bold text-dark" id="kpiPaidCount">0 pagos</span>
             </div>
           </div>
         </div>
@@ -548,11 +548,22 @@
       console.log('Simulación completada:', data);
     }
 
+    function getPeruDateStr(isoOrNow) {
+      const ms = isoOrNow ? new Date(isoOrNow).getTime() : Date.now();
+      return new Date(ms - 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    }
+
     function updateKPIs() {
-      const paidSales = sales.filter(s => s.status === 'PAGADO');
-      const total = paidSales.reduce((acc, s) => acc + s.amount, 0);
-      const yapeTotal = paidSales.filter(s => (s.walletUsed || '').toLowerCase().includes('yape')).reduce((acc, s) => acc + s.amount, 0);
-      const plinTotal = paidSales.filter(s => (s.walletUsed || '').toLowerCase().includes('plin')).reduce((acc, s) => acc + s.amount, 0);
+      const todayPeru = getPeruDateStr();
+      const todayPayments = payments.filter(p => p.receivedAt && getPeruDateStr(p.receivedAt) === todayPeru);
+
+      const total = todayPayments.reduce((acc, p) => acc + (parseFloat(p.amount) || 0), 0);
+      const yapeTotal = todayPayments
+        .filter(p => (p.wallet || '').toLowerCase().includes('yape'))
+        .reduce((acc, p) => acc + (parseFloat(p.amount) || 0), 0);
+      const plinTotal = todayPayments
+        .filter(p => (p.wallet || '').toLowerCase().includes('plin'))
+        .reduce((acc, p) => acc + (parseFloat(p.amount) || 0), 0);
 
       const kpiTotal = document.getElementById('kpiTotalAmount');
       const kpiYape = document.getElementById('kpiYapeAmount');
@@ -562,26 +573,26 @@
       if (kpiTotal) kpiTotal.textContent = `S/ ${total.toFixed(2)}`;
       if (kpiYape) kpiYape.textContent = `S/ ${yapeTotal.toFixed(2)}`;
       if (kpiPlin) kpiPlin.textContent = `S/ ${plinTotal.toFixed(2)}`;
-      if (kpiPaid) kpiPaid.textContent = `${paidSales.length} de ${sales.length}`;
+      if (kpiPaid) kpiPaid.textContent = `${todayPayments.length} pagos hoy`;
     }
 
     function exportToExcel() {
-      if (sales.length === 0) {
-        alert("No hay ventas registradas para exportar.");
+      if (payments.length === 0 && sales.length === 0) {
+        alert("No hay pagos ni ventas registradas para exportar.");
         return;
       }
-      let csv = "\uFEFFID Venta,Cliente,Monto (S/),Estado,Billetera,Nro Operacion,Fecha y Hora\n";
-      sales.forEach(s => {
-        const dateStr = s.paidAt ? new Date(s.paidAt).toLocaleString('es-PE') : new Date(s.createdAt).toLocaleString('es-PE');
-        csv += `"${s.id}","${(s.customerName || '').replace(/"/g, '""')}","${s.amount.toFixed(2)}","${s.status}","${s.walletUsed || '-'}","${s.operationCode || '-'}","${dateStr}"\n`;
+      let csv = "\uFEFFID Pago,Billetera,Emisor / Cliente,Monto (S/),Cod Seguridad / Op,Venta Vinculada,Fecha y Hora\n";
+      payments.forEach(p => {
+        const dateStr = p.receivedAt ? new Date(p.receivedAt).toLocaleString('es-PE') : '-';
+        csv += `"${p.id}","${(p.wallet || '').toUpperCase()}","${(p.senderName || '').replace(/"/g, '""')}","${(parseFloat(p.amount) || 0).toFixed(2)}","${p.referenceCode || '-'}","${p.matchedSaleId || 'Directo'}","${dateStr}"\n`;
       });
 
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      const now = new Date().toISOString().slice(0, 10);
+      const now = getPeruDateStr();
       a.href = url;
-      a.download = `Ventas_POS_BlasCode_${now}.csv`;
+      a.download = `Pagos_Yape_Plin_${currentTenantId || 'POS'}_${now}.csv`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);

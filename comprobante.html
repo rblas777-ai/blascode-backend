@@ -20,35 +20,28 @@
       max-width: 440px;
       margin: 0 auto;
     }
-    /* Contenedor con padding blanco/suave para que la foto PNG salga limpia y enmarcada */
     .ticket-export-wrap {
       padding: 12px;
       background: #e2e8f0;
       border-radius: 16px;
     }
     .paper-ticket {
-      background: #fffefb;
+      background: #ffffff;
       border: 1px solid #cbd5e1;
-      border-top: 6px solid #0f172a;
-      border-bottom: 6px solid #0f172a;
+      border-top: 7px solid #0f172a;
+      border-bottom: 7px solid #0f172a;
       box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16);
       position: relative;
-      padding: 24px 22px 20px;
-    }
-    .sawtooth-bar {
-      width: 100%;
-      height: 10px;
-      background-image: linear-gradient(135deg, #cbd5e1 25%, transparent 25%),
-                        linear-gradient(225deg, #cbd5e1 25%, transparent 25%);
-      background-position: 0 0;
-      background-size: 14px 14px;
-      opacity: 0.35;
-      margin: -24px -22px 16px -22px;
-      width: calc(100% + 44px);
+      padding: 24px 24px 20px;
     }
     .ticket-brand-logo {
-      max-height: 46px;
+      max-height: 86px;
+      max-width: 270px;
+      width: auto;
+      height: auto;
       object-fit: contain;
+      display: block;
+      margin: 0 auto 10px;
     }
     .ticket-divider {
       border: none;
@@ -79,7 +72,7 @@
       justify-content: space-between;
       align-items: baseline;
       gap: 10px;
-      font-size: 0.88rem;
+      font-size: 0.89rem;
       padding: 4px 0;
     }
     .ticket-label {
@@ -94,17 +87,24 @@
     .total-paper-box {
       background: #f0fdf4;
       border: 1.5px dashed #16a34a;
-      border-radius: 10px;
-      padding: 12px 14px;
-      margin: 12px 0;
+      border-radius: 12px;
+      padding: 14px;
+      margin: 14px 0;
       text-align: center;
     }
     .qr-verify-box {
-      display: inline-block;
-      padding: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 10px;
       background: #ffffff;
-      border: 1px solid #cbd5e1;
-      border-radius: 10px;
+      border: 1.5px solid #cbd5e1;
+      border-radius: 12px;
+    }
+    .qr-verify-box img {
+      display: block;
+      width: 124px;
+      height: 124px;
     }
     .ticket-foot {
       font-size: 0.75rem;
@@ -135,12 +135,10 @@
       <!-- BOLETA / TICKET DE PAPEL EXPORTABLE A FOTO PNG -->
       <div id="ticketCaptureArea" class="ticket-export-wrap">
         <div class="paper-ticket">
-          <div class="sawtooth-bar"></div>
-
-          <!-- CABECERA EMPRESA + LOGO -->
+          <!-- CABECERA EMPRESA + LOGO TRANSPARENTE Y GRANDE -->
           <div class="text-center">
-            <img src="/logo_blascode.png" alt="BlasCode Perú" class="ticket-brand-logo mb-2" crossorigin="anonymous">
-            <div class="fw-bold fs-6 text-uppercase">BLASCODE PERÚ</div>
+            <img id="brandLogoImg" src="/logo_blascode.png" alt="BlasCode Perú" class="ticket-brand-logo" crossorigin="anonymous">
+            <div class="fw-bold fs-6 text-uppercase" style="letter-spacing: 0.6px;">BLASCODE PERÚ</div>
             <div class="small text-muted">Soluciones POS &amp; Alertas Yape / Plin 24/7</div>
             <div class="small text-muted">WhatsApp Soporte: +51 940 787 433 • Lima, Perú</div>
           </div>
@@ -204,7 +202,7 @@
             <div class="fs-2 fw-bold text-success lh-1 mt-1" id="rAmount">S/ 30.00</div>
           </div>
 
-          <!-- QR DE VERIFICACIÓN OFICIAL -->
+          <!-- QR DE VERIFICACIÓN OFICIAL (GARANTIZADO EN FOTO PNG) -->
           <div class="text-center my-2">
             <div id="ticketQrBox" class="qr-verify-box mb-1"></div>
             <div class="ticket-foot">Escanea el QR para verificar autenticidad en línea</div>
@@ -252,6 +250,153 @@
       return `${d}/${m}/${y}`;
     }
 
+    // Quita el fondo blanco/gris claro del logo con suavizado de bordes y recorta márgenes vacíos
+    function processTransparentLogo() {
+      return new Promise((resolve) => {
+        const img = document.getElementById('brandLogoImg');
+        if (!img || img.dataset.cleaned === '1') return resolve();
+
+        const run = () => {
+          img.onload = null;
+          img.onerror = null;
+          img.dataset.cleaned = '1';
+          try {
+            const w = img.naturalWidth;
+            const h = img.naturalHeight;
+            if (!w || !h) return resolve();
+
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0);
+
+            const imgData = ctx.getImageData(0, 0, w, h);
+            const data = imgData.data;
+
+            let minX = w, minY = h, maxX = 0, maxY = 0;
+            for (let y = 0; y < h; y++) {
+              for (let x = 0; x < w; x++) {
+                const idx = (y * w + x) * 4;
+                const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+                const maxC = Math.max(r, g, b);
+                const minC = Math.min(r, g, b);
+                const sat = maxC - minC;
+
+                if (a < 20 || (minC >= 232 && sat <= 18)) {
+                  // Fondo blanco / gris suave -> 100% transparente
+                  data[idx + 3] = 0;
+                } else if (minC > 200 && sat <= 20) {
+                  // Borde suavizado (anti-aliasing) sin halo gris
+                  const factor = (232 - minC) / 32;
+                  data[idx + 3] = Math.round(a * factor);
+                  if (data[idx + 3] > 35) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                  }
+                } else {
+                  if (x < minX) minX = x;
+                  if (x > maxX) maxX = x;
+                  if (y < minY) minY = y;
+                  if (y > maxY) maxY = y;
+                }
+              }
+            }
+            ctx.putImageData(imgData, 0, 0);
+
+            let outDataUrl;
+            if (maxX > minX && maxY > minY) {
+              const pad = 4;
+              const cx = Math.max(0, minX - pad);
+              const cy = Math.max(0, minY - pad);
+              const cw = Math.min(w - cx, (maxX - minX) + pad * 2);
+              const ch = Math.min(h - cy, (maxY - minY) + pad * 2);
+              const cropped = document.createElement('canvas');
+              cropped.width = cw;
+              cropped.height = ch;
+              cropped.getContext('2d').drawImage(canvas, cx, cy, cw, ch, 0, 0, cw, ch);
+              outDataUrl = cropped.toDataURL('image/png');
+            } else {
+              outDataUrl = canvas.toDataURL('image/png');
+            }
+
+            let settled = false;
+            const done = () => { if (!settled) { settled = true; resolve(); } };
+            img.onload = done;
+            img.onerror = done;
+            img.src = outDataUrl;
+            setTimeout(done, 400);
+          } catch (_e) {
+            resolve();
+          }
+        };
+
+        if (img.complete && img.naturalWidth > 0) run();
+        else {
+          img.onload = run;
+          img.onerror = () => resolve();
+        }
+      });
+    }
+
+    // Genera el QR y lo fija como <img> PNG base64 real para que SIEMPRE salga nítido en html2canvas
+    function renderCrispQrImage(text) {
+      return new Promise((resolve) => {
+        const qrBox = document.getElementById('ticketQrBox');
+        if (!qrBox || !window.QRCode) return resolve();
+
+        const tempDiv = document.createElement('div');
+        tempDiv.style.position = 'fixed';
+        tempDiv.style.left = '-9999px';
+        document.body.appendChild(tempDiv);
+
+        new QRCode(tempDiv, {
+          text,
+          width: 240,
+          height: 240,
+          colorDark: '#0f172a',
+          colorLight: '#ffffff',
+          correctLevel: QRCode.CorrectLevel.M
+        });
+
+        setTimeout(() => {
+          try {
+            const qrCanvas = tempDiv.querySelector('canvas');
+            const qrImgOrig = tempDiv.querySelector('img');
+            let dataUrl = '';
+            if (qrCanvas) {
+              dataUrl = qrCanvas.toDataURL('image/png');
+            } else if (qrImgOrig && qrImgOrig.src) {
+              dataUrl = qrImgOrig.src;
+            }
+            document.body.removeChild(tempDiv);
+
+            if (dataUrl) {
+              qrBox.innerHTML = '';
+              const finalImg = document.createElement('img');
+              finalImg.alt = 'QR Verificación BlasCode';
+              finalImg.width = 124;
+              finalImg.height = 124;
+              let settled = false;
+              const done = () => { if (!settled) { settled = true; resolve(); } };
+              finalImg.onload = done;
+              finalImg.onerror = done;
+              finalImg.src = dataUrl;
+              qrBox.appendChild(finalImg);
+              setTimeout(done, 400);
+            } else {
+              resolve();
+            }
+          } catch (_e) {
+            try { document.body.removeChild(tempDiv); } catch (_x) {}
+            resolve();
+          }
+        }, 80);
+      });
+    }
+
     async function loadReceipt() {
       const parts = window.location.pathname.split('/').filter(Boolean);
       const receiptNo = decodeURIComponent(parts[parts.length - 1] || '');
@@ -289,20 +434,11 @@
           document.getElementById('rRefRow').classList.remove('d-none');
         }
 
-        const qrBox = document.getElementById('ticketQrBox');
-        qrBox.innerHTML = '';
-        if (window.QRCode) {
-          new QRCode(qrBox, {
-            text: window.location.href,
-            width: 96,
-            height: 96,
-            colorDark: '#0f172a',
-            colorLight: '#ffffff',
-            correctLevel: QRCode.CorrectLevel.M
-          });
-        }
-
         document.getElementById('receiptWrapper').classList.remove('d-none');
+        await Promise.all([
+          processTransparentLogo(),
+          renderCrispQrImage(window.location.href)
+        ]);
       } catch (err) {
         document.getElementById('loadingBox').classList.add('d-none');
         document.getElementById('errorText').textContent = 'Error conectando con el servidor.';
@@ -312,7 +448,12 @@
 
     async function renderTicketBlob() {
       const area = document.getElementById('ticketCaptureArea');
-      const canvas = await html2canvas(area, { scale: 2, useCORS: true, backgroundColor: '#e2e8f0' });
+      const canvas = await html2canvas(area, {
+        scale: 2.5,
+        useCORS: true,
+        allowTaint: false,
+        backgroundColor: '#e2e8f0'
+      });
       return new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
     }
 
@@ -329,7 +470,6 @@
           setTimeout(() => { btn.innerHTML = original; btn.disabled = false; }, 3500);
           return;
         }
-        // Si el navegador (ej. móvil) no permite copiar imagen, usar Compartir Foto o descargar
         await downloadBlob(blob);
       } catch (err) {
         await downloadAsImage();
@@ -361,7 +501,6 @@
       const r = receiptData.receipt;
       const b = receiptData.business;
 
-      // En celular Android/iOS, intentar compartir directamente la FOTO PNG a WhatsApp
       try {
         const blob = await renderTicketBlob();
         const file = new File([blob], `Ticket_${r.receiptNo}.png`, { type: 'image/png' });
@@ -375,7 +514,6 @@
         }
       } catch (_e) {}
 
-      // En PC: abrir WhatsApp Web con resumen + enlace oficial
       const rawPhone = (b.phone || '').replace(/\D/g, '');
       const phone = rawPhone.length === 9 ? `51${rawPhone}` : rawPhone;
       const msg =

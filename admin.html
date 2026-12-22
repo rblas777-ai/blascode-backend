@@ -247,9 +247,14 @@
             <textarea id="fSuspendMsg" class="form-control" rows="2" placeholder="Déjalo vacío para usar el mensaje ejecutivo automático de BlasCode POS"></textarea>
           </div>
         </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
-          <button type="submit" class="btn btn-primary fw-bold">Guardar Negocio</button>
+        <div class="modal-footer d-flex justify-content-between align-items-center">
+          <button type="button" id="btnDeleteTenant" class="btn btn-outline-danger btn-sm d-none" onclick="deleteCurrentTenant()">
+            <i class="fa-solid fa-trash me-1"></i> Eliminar Negocio
+          </button>
+          <div class="ms-auto d-flex gap-2">
+            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+            <button type="submit" class="btn btn-primary fw-bold">Guardar Negocio</button>
+          </div>
         </div>
       </form>
     </div>
@@ -432,6 +437,7 @@
   let currentPayBaseFee = 30;
   let currentStatusFilter = 'all';
   let nextReceiptNoGlobal = '';
+  let defaultTenantIdGlobal = 'PILOTO-01';
 
   document.addEventListener('DOMContentLoaded', () => {
     tenantModalInstance = new bootstrap.Modal(document.getElementById('tenantModal'));
@@ -496,6 +502,7 @@
 
       allTenants = data.tenants || [];
       nextReceiptNoGlobal = data.nextReceiptNo || '';
+      if (data.defaultTenantId) defaultTenantIdGlobal = data.defaultTenantId;
       document.getElementById('kpiTotal').textContent = allTenants.length;
       document.getElementById('kpiActive').textContent = allTenants.filter(t => t.licenseValid).length;
       document.getElementById('kpiSuspended').textContent = allTenants.filter(t => !t.licenseValid || t.inGracePeriod || t.expiringSoon).length;
@@ -639,6 +646,7 @@
     document.getElementById('fGraceDays').value = '1';
     document.getElementById('fExpiresAt').value = addOneExactMonthLocal();
     document.getElementById('fSuspendMsg').value = '';
+    document.getElementById('btnDeleteTenant').classList.add('d-none');
     tenantModalInstance.show();
   }
 
@@ -658,7 +666,37 @@
     document.getElementById('fGraceDays').value = t.graceDays ?? 1;
     document.getElementById('fExpiresAt').value = t.expiresAt || '';
     document.getElementById('fSuspendMsg').value = t.suspendMessage || '';
+    const delBtn = document.getElementById('btnDeleteTenant');
+    if (t.id === defaultTenantIdGlobal) {
+      delBtn.classList.add('d-none');
+    } else {
+      delBtn.classList.remove('d-none');
+    }
     tenantModalInstance.show();
+  }
+
+  async function deleteCurrentTenant() {
+    const id = document.getElementById('fTenantId').value;
+    const name = document.getElementById('fName').value || id;
+    if (!id || id === defaultTenantIdGlobal) return;
+    const typed = prompt(`⚠️ ELIMINACIÓN DEFINITIVA\n\nSe borrará el negocio "${name}" (${id}), sus pagos e historial de comprobantes de la nube.\n\nPara confirmar, escribe exactamente el código del negocio:\n${id}`);
+    if (typed === null) return;
+    if (typed.trim().toUpperCase() !== id.toUpperCase()) {
+      alert('Código incorrecto. Eliminación cancelada por seguridad.');
+      return;
+    }
+    const res = await fetch(`/api/admin/tenants/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { 'X-Super-Admin-Key': superAdminKey }
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      tenantModalInstance.hide();
+      await loadOverview();
+      alert(`✅ Negocio ${id} eliminado correctamente.`);
+    } else {
+      alert(data.message || 'No se pudo eliminar el negocio.');
+    }
   }
 
   document.getElementById('tenantForm').addEventListener('submit', async (e) => {

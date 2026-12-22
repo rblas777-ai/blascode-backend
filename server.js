@@ -1503,6 +1503,7 @@ app.delete('/api/admin/tenants/:id', verifySuperAdmin, (req, res) => {
   if (!database.tenants[tenantId]) {
     return res.status(404).json({ success: false, message: 'Negocio no encontrado.' });
   }
+  disconnectAndRevokeSse(tenantId, null, 'DELETED', 'Este negocio ha sido dado de baja en BlasCode POS.');
   delete database.tenants[tenantId];
   deleteTenantFromDb(tenantId);
   saveDatabase();

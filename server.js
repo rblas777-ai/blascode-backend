@@ -428,13 +428,38 @@ let sseClients = [];
 
 function notifySseClients(tenantId, event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const tenant = database.tenants[tenantId];
+  const devicesMap = (tenant && tenant.devices && typeof tenant.devices === 'object') ? tenant.devices : {};
+
   sseClients.forEach(client => {
     if (client.tenantId === tenantId) {
+      // Si es un pago entrante, NO enviarlo a cajeras pausadas (vacaciones) ni anuladas/revocadas
+      if (event === 'payment_received' && client.deviceId) {
+        const dev = devicesMap[client.deviceId];
+        if (dev && (dev.paused || dev.revoked)) {
+          return;
+        }
+      }
       try {
         client.res.write(payload);
       } catch (e) {}
     }
   });
+}
+
+function notifySingleSseDevice(tenantId, targetDeviceId, event, data) {
+  if (!targetDeviceId) return 0;
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  let sent = 0;
+  sseClients.forEach(client => {
+    if (client.tenantId === tenantId && client.deviceId === targetDeviceId) {
+      try {
+        client.res.write(payload);
+        sent++;
+      } catch (e) {}
+    }
+  });
+  return sent;
 }
 
 function getConnectedCashiersCount(tenantId) {
@@ -674,11 +699,12 @@ app.get('/api/devices', verifyOwnerOrSuperAdmin, (req, res) => {
   const list = Object.values(devicesMap)
     .map(d => ({
       ...d,
+      paused: Boolean(d.paused),
       online: !d.revoked && onlineDeviceIds.has(d.deviceId)
     }))
     .sort((a, b) => {
-      if (a.online !== b.online) return a.online ? -1 : 1;
       if (a.revoked !== b.revoked) return a.revoked ? 1 : -1;
+      if (a.online !== b.online) return a.online ? -1 : 1;
       return (b.lastSeenAt || '').localeCompare(a.lastSeenAt || '');
     });
 
@@ -743,6 +769,7 @@ app.post('/api/devices/:deviceId/restore', verifyOwnerOrSuperAdmin, (req, res) =
 
   devicesMap[deviceId].revoked = false;
   devicesMap[deviceId].revokedAt = null;
+  devicesMap[deviceId].paused = false;
   saveDatabase(tenant);
 
   io.to(`tenant:${tenant.id}`).emit('devices_updated', { tenantId: tenant.id });
@@ -752,6 +779,47 @@ app.post('/api/devices/:deviceId/restore', verifyOwnerOrSuperAdmin, (req, res) =
     success: true,
     device: devicesMap[deviceId],
     message: 'Dispositivo re-autorizado correctamente.'
+  });
+});
+
+// Pausar o activar temporalmente a una cajera (ej. Vacaciones / Descanso) sin anular ni borrar su enlace
+app.post('/api/devices/:deviceId/pause', verifyOwnerOrSuperAdmin, (req, res) => {
+  const tenant = req.tenant;
+  const deviceId = normalizeDeviceId(req.params.deviceId);
+  const devicesMap = ensureTenantDevices(tenant);
+
+  if (!devicesMap[deviceId]) {
+    return res.status(404).json({ success: false, message: 'Dispositivo no encontrado.' });
+  }
+  if (devicesMap[deviceId].revoked) {
+    return res.status(400).json({ success: false, message: 'Esta cajera está anulada. Reactívala primero si volvió a laborar.' });
+  }
+
+  const paused = Boolean(req.body && req.body.paused);
+  devicesMap[deviceId].paused = paused;
+  devicesMap[deviceId].pausedAt = paused ? new Date().toISOString() : null;
+  saveDatabase(tenant);
+
+  const msg = paused
+    ? 'Tu acceso fue pausado temporalmente por el dueño (Vacaciones / Descanso). No recibirás alertas hasta que te reactive.'
+    : 'Tu acceso fue activado nuevamente por el dueño. Ya recibirás las alertas de Yape y Plin en vivo.';
+
+  notifySingleSseDevice(tenant.id, deviceId, 'device_paused', {
+    paused,
+    deviceId,
+    message: msg
+  });
+
+  io.to(`tenant:${tenant.id}`).emit('devices_updated', { tenantId: tenant.id });
+  console.log(`${paused ? '🏖️ [PAUSADO]' : '✅ [ACTIVADO]'}[${tenant.id}] Dispositivo ${deviceId} (${devicesMap[deviceId].deviceName})`);
+
+  res.json({
+    success: true,
+    device: devicesMap[deviceId],
+    paused,
+    message: paused
+      ? `${devicesMap[deviceId].deviceName} desactivada (Vacaciones/Descanso). No recibirá notificaciones.`
+      : `${devicesMap[deviceId].deviceName} activada. Ya recibirá notificaciones en vivo.`
   });
 });
 
@@ -1079,6 +1147,8 @@ app.get('/api/payments/stream', (req, res) => {
       role: 'CASHIER',
       revoked: false,
       revokedAt: null,
+      paused: Boolean(prev && prev.paused),
+      pausedAt: (prev && prev.pausedAt) || null,
       firstSeenAt: (prev && prev.firstSeenAt) || nowIso,
       lastSeenAt: nowIso
     };
@@ -1106,15 +1176,19 @@ app.get('/api/payments/stream', (req, res) => {
   const license = evaluateTenantLicense(tenant);
   console.log(`📱 [STREAM CAJERA][${tenant.id}] Conectada ${deviceName} (${deviceId || 'legacy'}). En sala: ${getConnectedCashiersCount(tenant.id)}`);
 
+  const currentDevice = deviceId ? devicesMap[deviceId] : null;
+  const devicePaused = Boolean(currentDevice && currentDevice.paused);
+
   res.write(`event: init\ndata: ${JSON.stringify({
     status: 'connected',
     tenantId: tenant.id,
     businessName: tenant.name,
     deviceId: deviceId || null,
+    devicePaused,
     licenseValid: license.valid,
     licenseMessage: license.message,
     cajeraActive: tenant.cajeraActive !== false,
-    payments: license.valid ? tenant.payments.slice(0, 30) : []
+    payments: (license.valid && !devicePaused) ? tenant.payments.slice(0, 30) : []
   })}\n\n`);
 
   if (!license.valid) {

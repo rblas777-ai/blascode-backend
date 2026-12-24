@@ -26,10 +26,56 @@
       0% { background-color: #d1fae5; }
       100% { background-color: #ffffff; }
     }
+    #posPinOverlay {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .pin-lock-card {
+      width: 100%;
+      max-width: 390px;
+      background: #ffffff;
+      border-radius: 18px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+      padding: 28px 26px;
+    }
   </style>
 </head>
 <body>
 
+  <!-- Pantalla de Seguridad por PIN del Negocio -->
+  <div id="posPinOverlay">
+    <div class="pin-lock-card text-center">
+      <img src="/logo_blascode.png" alt="BlasCode" height="48" class="mb-3">
+      <h5 class="fw-bold text-dark mb-1" id="pinBusinessTitle">BlasCode POS</h5>
+      <div class="small text-muted mb-3">Ingresa el PIN de 4 dígitos de tu negocio para ver tus cobros y ventas en vivo</div>
+      <form id="posPinForm">
+        <input type="password" id="posPinInput" inputmode="numeric" maxlength="10" autocomplete="off"
+          class="form-control form-control-lg text-center fw-bold font-monospace mb-3"
+          style="letter-spacing: 6px; font-size: 1.4rem;" placeholder="••••" required autofocus>
+        <div class="form-check text-start mb-3">
+          <input class="form-check-input" type="checkbox" id="posRememberDevice" checked>
+          <label class="form-check-label small text-secondary" for="posRememberDevice">
+            Recordar acceso en esta PC / dispositivo
+          </label>
+        </div>
+        <div id="posPinError" class="alert alert-danger py-2 small d-none mb-3"></div>
+        <button type="submit" class="btn btn-primary btn-lg w-100 fw-bold">
+          <i class="fa-solid fa-unlock-keyhole me-2"></i> Ingresar al Panel POS
+        </button>
+      </form>
+      <div class="mt-3 small text-muted">
+        ¿Olvidaste tu PIN? <a href="https://api.whatsapp.com/send?phone=51940787433&text=Hola%20Roberto%20Blas%2C%20olvid%C3%A9%20el%20PIN%20de%20mi%20Panel%20Web%20BlasCode%20POS." target="_blank" class="text-success fw-semibold text-decoration-none"><i class="fa-brands fa-whatsapp"></i> Soporte BlasCode</a>
+      </div>
+    </div>
+  </div>
+
+  <div id="posMainApp" class="d-none">
   <!-- Navbar Header -->
   <nav class="navbar navbar-dark mb-4">
     <div class="container-fluid px-4">
@@ -38,15 +84,18 @@
         <span id="businessNavbarTitle">Módulo POS Ventas &amp; Conector Yape / Plin</span>
         <span id="tenantNavbarBadge" class="badge bg-info text-dark ms-2 d-none"></span>
       </a>
-      <div class="d-flex align-items-center text-light">
-        <span class="me-3 small">
+      <div class="d-flex align-items-center text-light flex-wrap gap-2">
+        <span class="me-2 small">
           <i class="fa-solid fa-circle text-success me-1"></i> Socket Conectado
         </span>
-        <a href="/descargar-apk" class="btn btn-success btn-sm me-2 fw-bold">
+        <a href="/descargar-apk" class="btn btn-success btn-sm fw-bold">
           <i class="fa-brands fa-android me-1"></i> Descargar APK Celular
         </a>
         <button class="btn btn-outline-light btn-sm" data-bs-toggle="modal" data-bs-target="#webhookModal">
           <i class="fa-solid fa-key me-1"></i> Configurar Webhook
+        </button>
+        <button class="btn btn-outline-warning btn-sm" onclick="lockPosPanel()" title="Bloquear pantalla con PIN">
+          <i class="fa-solid fa-lock me-1"></i> Bloquear
         </button>
       </div>
     </div>
@@ -327,6 +376,7 @@
       </div>
     </div>
   </div>
+  </div> <!-- fin #posMainApp -->
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
@@ -356,14 +406,111 @@
       if (tenantId) currentTenantId = tenantId;
       const titleEl = document.getElementById('businessNavbarTitle');
       const badgeEl = document.getElementById('tenantNavbarBadge');
+      const pinTitleEl = document.getElementById('pinBusinessTitle');
       if (titleEl && businessName) {
         titleEl.textContent = `${businessName} — POS Yape / Plin`;
+      }
+      if (pinTitleEl && businessName) {
+        pinTitleEl.textContent = `${businessName} (${currentTenantId || 'POS'})`;
       }
       if (badgeEl && currentTenantId) {
         badgeEl.textContent = currentTenantId;
         badgeEl.classList.remove('d-none');
       }
     }
+
+    // Seguridad por PIN del Negocio (sincronizado con /admin)
+    function pinStorageKey() {
+      return `blascode_pos_pin_${currentTenantId || 'DEFAULT'}`;
+    }
+
+    function unlockPosUI() {
+      const overlay = document.getElementById('posPinOverlay');
+      const mainApp = document.getElementById('posMainApp');
+      if (overlay) overlay.classList.add('d-none');
+      if (mainApp) mainApp.classList.remove('d-none');
+    }
+
+    function lockPosPanel() {
+      try {
+        localStorage.removeItem(pinStorageKey());
+        sessionStorage.removeItem(pinStorageKey());
+      } catch (_e) {}
+      const overlay = document.getElementById('posPinOverlay');
+      const mainApp = document.getElementById('posMainApp');
+      const inp = document.getElementById('posPinInput');
+      if (mainApp) mainApp.classList.add('d-none');
+      if (overlay) overlay.classList.remove('d-none');
+      if (inp) { inp.value = ''; inp.focus(); }
+    }
+
+    async function verifyPosPin(pin, remember, silent = false) {
+      const errEl = document.getElementById('posPinError');
+      if (errEl) errEl.classList.add('d-none');
+      try {
+        const res = await fetch(`/api/tenant/pin-login${tenantQuerySuffix()}`, {
+          method: 'POST',
+          headers: tenantHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ pin })
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          if (data.tenantId || data.businessName) {
+            updateBusinessHeader(data.tenantId, data.businessName);
+          }
+          try {
+            if (remember) localStorage.setItem(pinStorageKey(), pin);
+            else {
+              localStorage.removeItem(pinStorageKey());
+              sessionStorage.setItem(pinStorageKey(), pin);
+            }
+          } catch (_e) {}
+          unlockPosUI();
+          return true;
+        }
+        if (!silent && errEl) {
+          errEl.textContent = data.message || 'PIN incorrecto.';
+          errEl.classList.remove('d-none');
+        }
+        if (silent) lockPosPanel();
+        return false;
+      } catch (_e) {
+        if (!silent && errEl) {
+          errEl.textContent = 'Error conectando con el servidor.';
+          errEl.classList.remove('d-none');
+        }
+        return false;
+      }
+    }
+
+    document.getElementById('posPinForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const pin = (document.getElementById('posPinInput').value || '').trim();
+      const remember = Boolean(document.getElementById('posRememberDevice').checked);
+      await verifyPosPin(pin, remember, false);
+    });
+
+    (async function tryAutoUnlockPos() {
+      let savedPin = '';
+      let fromLocal = false;
+      try {
+        savedPin = localStorage.getItem(pinStorageKey()) || '';
+        if (savedPin) fromLocal = true;
+        else savedPin = sessionStorage.getItem(pinStorageKey()) || '';
+      } catch (_e) {}
+      if (savedPin) {
+        await verifyPosPin(savedPin, fromLocal, true);
+      }
+    })();
+
+    socket.on('pin_changed', () => {
+      lockPosPanel();
+      const errEl = document.getElementById('posPinError');
+      if (errEl) {
+        errEl.textContent = 'El PIN de este negocio fue actualizado. Ingresa el nuevo PIN para continuar.';
+        errEl.classList.remove('d-none');
+      }
+    });
 
     function renderConfigQR() {
       const localUrl = document.getElementById('webhookUrlInput').value || '';

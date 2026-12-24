@@ -665,6 +665,7 @@ app.get('/api/tenant/verify', (req, res) => {
   }
 
   const license = evaluateTenantLicense(tenant);
+  const authenticated = Boolean(cleanToken && cleanToken === tenant.apiKey);
   res.json({
     success: true,
     tenantId: tenant.id,
@@ -677,7 +678,26 @@ app.get('/api/tenant/verify', (req, res) => {
     expiringSoon: license.expiringSoon,
     expiresAt: tenant.expiresAt,
     cajeraActive: tenant.cajeraActive !== false,
-    deviceRevoked: false
+    deviceRevoked: false,
+    ...(authenticated ? { adminPin: tenant.adminPin || ADMIN_PIN } : {})
+  });
+});
+
+// Login por PIN de 4 dígitos para el Panel Web POS del cliente (/?tenant=CODIGO)
+app.post('/api/tenant/pin-login', (req, res) => {
+  const tenant = resolveTenant(req, true);
+  if (!tenant) {
+    return res.status(404).json({ success: false, message: 'Negocio no encontrado.' });
+  }
+  const entered = ((req.body && req.body.pin) || '').toString().trim();
+  const expected = (tenant.adminPin || ADMIN_PIN).toString().trim();
+  if (!entered || entered !== expected) {
+    return res.status(401).json({ success: false, message: 'PIN incorrecto. Verifica con el dueño del negocio.' });
+  }
+  return res.json({
+    success: true,
+    tenantId: tenant.id,
+    businessName: tenant.name
   });
 });
 
@@ -1188,6 +1208,7 @@ app.get('/api/payments/stream', (req, res) => {
     licenseValid: license.valid,
     licenseMessage: license.message,
     cajeraActive: tenant.cajeraActive !== false,
+    ...(providedKey && providedKey === tenant.apiKey ? { adminPin: tenant.adminPin || ADMIN_PIN } : {}),
     payments: (license.valid && !devicePaused) ? tenant.payments.slice(0, 30) : []
   })}\n\n`);
 
@@ -1412,6 +1433,7 @@ app.put('/api/admin/tenants/:id', verifySuperAdmin, (req, res) => {
   if (typeof name === 'string' && name.trim()) tenant.name = name.trim();
   if (typeof ownerName === 'string') tenant.ownerName = ownerName.trim();
   if (typeof phone === 'string') tenant.phone = phone.trim();
+  const prevAdminPin = tenant.adminPin || ADMIN_PIN;
   if (typeof apiKey === 'string' && apiKey.trim()) tenant.apiKey = apiKey.trim();
   if (typeof adminPin === 'string' && adminPin.trim()) tenant.adminPin = adminPin.trim();
   if (typeof active === 'boolean') tenant.active = active;
@@ -1450,6 +1472,13 @@ app.put('/api/admin/tenants/:id', verifySuperAdmin, (req, res) => {
     message: license.message,
     expiresAt: tenant.expiresAt
   });
+
+  // Si el PIN cambió, sincronizar en vivo a todos los celulares y bloquear sesiones web antiguas
+  if ((tenant.adminPin || ADMIN_PIN) !== prevAdminPin) {
+    notifySseClients(tenant.id, 'admin_pin_updated', { adminPin: tenant.adminPin || ADMIN_PIN });
+    io.to(`tenant:${tenant.id}`).emit('pin_changed', { tenantId: tenant.id });
+    console.log(`🔑 [PIN][${tenant.id}] PIN actualizado y sincronizado en vivo a dispositivos.`);
+  }
 
   console.log(`🔧 [SUPER-ADMIN] Negocio actualizado: ${tenant.id} | Activo: ${tenant.active} | Vence: ${tenant.expiresAt}`);
   res.json({ success: true, tenant, licenseValid: license.valid });

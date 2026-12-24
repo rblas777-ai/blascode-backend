@@ -27,19 +27,19 @@ let publicTunnelUrl = null;
 app.use(cors());
 app.use(express.json());
 
-// Resolver archivos públicos ya sea dentro de /public o en la raíz del repositorio (seguro: no expone .js ni .json)
+// Resolver archivos públicos priorizando la raíz del repositorio (donde se suben actualizaciones desde GitHub Web) y luego /public
 function resolvePublicFile(filename) {
-  const inPublic = path.join(__dirname, 'public', filename);
-  if (fs.existsSync(inPublic)) return inPublic;
   const inRoot = path.join(__dirname, filename);
   if (fs.existsSync(inRoot)) return inRoot;
+  const inPublic = path.join(__dirname, 'public', filename);
+  if (fs.existsSync(inPublic)) return inPublic;
   return inPublic;
 }
 
-app.use(express.static(path.join(__dirname, 'public')));
 app.get('/', (req, res) => res.sendFile(resolvePublicFile('index.html')));
 app.get('/logo_blascode.png', (req, res) => res.sendFile(resolvePublicFile('logo_blascode.png')));
 app.get('/favicon.ico', (req, res) => res.sendFile(resolvePublicFile('favicon.ico')));
+app.use(express.static(path.join(__dirname, 'public')));
 
 // Obtener las IPs locales de la PC donde se instale el sistema
 function getLocalIPs() {
@@ -590,12 +590,17 @@ app.get('/api/comprobante/:receiptNo', (req, res) => {
 // ENDPOINTS PÚBLICOS DE VERSIÓN OTA (AUTO-ACTUALIZADOR APK) Y VERIFICACIÓN
 // =========================================================================
 app.get('/api/app/version', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
   const release = database.appRelease || {};
+  const apkPath = resolvePublicFile('Lector-Yape-Plin-POS.apk');
+  const apkSizeBytes = fs.existsSync(apkPath) ? fs.statSync(apkPath).size : 0;
   res.json({
     success: true,
     versionCode: release.versionCode || 3,
     versionName: release.versionName || '2.0.0',
     apkUrl: release.apkUrl || '/descargar-apk',
+    apkSizeBytes,
     notes: release.notes || '',
     mandatory: Boolean(release.mandatory),
     updatedAt: release.updatedAt || new Date().toISOString()
@@ -1880,10 +1885,15 @@ function startUdpDiscoveryBeacon() {
   } catch (e) {}
 }
 
-// 6. Descargar directamente el APK desde el navegador web o desde el Auto-Actualizador OTA
+// 6. Descargar directamente el APK desde el navegador web o desde el Auto-Actualizador OTA (sin caché)
 app.get('/descargar-apk', (req, res) => {
   const apkPath = resolvePublicFile('Lector-Yape-Plin-POS.apk');
   if (fs.existsSync(apkPath)) {
+    const stat = fs.statSync(apkPath);
+    console.log(`📦 [APK] Sirviendo ${apkPath} (${(stat.size / (1024 * 1024)).toFixed(2)} MB)`);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.download(apkPath, 'Lector-Yape-Plin-POS.apk');
   } else {
     res.status(404).send('El archivo APK aún no se encuentra disponible.');

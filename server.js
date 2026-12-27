@@ -100,6 +100,7 @@ function createDefaultTenantRecord(id, name, ownerName, apiKey, existingSales = 
     expiresAt: addExactCalendarMonths(todayPeru, 1, billingDay),
     suspendMessage: '',
     cajeraActive: cajeraActive !== false,
+    multiBranch: false,
     createdAt: new Date().toISOString(),
     lastPaymentAt: existingPayments.length > 0 ? existingPayments[0].receivedAt : null,
     billingHistory: [],
@@ -678,6 +679,7 @@ app.get('/api/tenant/verify', (req, res) => {
     expiringSoon: license.expiringSoon,
     expiresAt: tenant.expiresAt,
     cajeraActive: tenant.cajeraActive !== false,
+    multiBranch: Boolean(tenant.multiBranch),
     deviceRevoked: false,
     ...(authenticated ? { adminPin: tenant.adminPin || ADMIN_PIN } : {})
   });
@@ -955,7 +957,11 @@ app.post('/api/webhook/payment', verifyWebhookTenant, (req, res) => {
       rawNotification: rawNotification || '',
       receivedAt: timestamp || new Date().toISOString(),
       deviceModel: deviceModel || 'Android',
-      matchedSaleId: null
+      matchedSaleId: null,
+      claimedByBranch: null,
+      claimedByDeviceId: null,
+      claimedByName: null,
+      claimedAt: null
     };
 
     // Vincular automáticamente con venta pendiente de ESTE negocio
@@ -986,7 +992,8 @@ app.post('/api/webhook/payment', verifyWebhookTenant, (req, res) => {
       tenantId: tenant.id,
       payment: paymentRecord,
       updatedSale: pendingSale || null,
-      cajeraActive: tenant.cajeraActive !== false
+      cajeraActive: tenant.cajeraActive !== false,
+      multiBranch: Boolean(tenant.multiBranch)
     });
 
     // Notificar SOLO a los celulares de Cajera conectados a ESTE negocio
@@ -994,7 +1001,8 @@ app.post('/api/webhook/payment', verifyWebhookTenant, (req, res) => {
       tenantId: tenant.id,
       businessName: tenant.name,
       payment: paymentRecord,
-      cajeraActive: tenant.cajeraActive !== false
+      cajeraActive: tenant.cajeraActive !== false,
+      multiBranch: Boolean(tenant.multiBranch)
     });
 
     return res.status(200).json({
@@ -1056,6 +1064,7 @@ app.post('/api/sales', (req, res) => {
   io.to(`tenant:${tenant.id}`).emit('init_data', {
     tenantId: tenant.id,
     businessName: tenant.name,
+    multiBranch: Boolean(tenant.multiBranch),
     sales: tenant.sales,
     payments: tenant.payments
   });
@@ -1105,11 +1114,167 @@ app.post('/api/payments/:paymentId/link', (req, res) => {
   io.to(`tenant:${tenant.id}`).emit('init_data', {
     tenantId: tenant.id,
     businessName: tenant.name,
+    multiBranch: Boolean(tenant.multiBranch),
     sales: tenant.sales,
     payments: tenant.payments
   });
 
   res.json({ success: true, sale: targetSale, payment });
+});
+
+// 3c. Modo Multi-Sucursal: Reclamar / Confirmar que un pago pertenece a esta tienda (bloqueo atómico anti-doble-uso)
+app.post('/api/payments/:paymentId/claim', (req, res) => {
+  const tenant = resolveTenant(req, true);
+  if (!tenant) return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
+
+  const superKey = (req.headers['x-super-admin-key'] || (req.query && req.query.key) || '').toString().trim();
+  const isSuper = Boolean(superKey && superKey === SUPER_ADMIN_KEY);
+
+  const tokenHeader = req.headers['x-api-key'] || req.headers['authorization'];
+  const cleanToken = tokenHeader ? tokenHeader.replace('Bearer ', '').trim() : '';
+  const hasApiKey = Boolean(cleanToken && cleanToken === tenant.apiKey);
+
+  const enteredPin = ((req.body && req.body.pin) || '').toString().trim();
+  const expectedPin = (tenant.adminPin || ADMIN_PIN).toString().trim();
+  const hasValidPin = Boolean(enteredPin && enteredPin === expectedPin);
+
+  if (!isSuper && !hasApiKey && !hasValidPin) {
+    return res.status(401).json({ success: false, message: 'No autorizado para confirmar pagos en esta tienda.' });
+  }
+
+  if (!isSuper) {
+    const license = evaluateTenantLicense(tenant);
+    if (!license.valid) {
+      return res.status(403).json({ success: false, licenseExpired: true, message: license.message });
+    }
+  }
+
+  const deviceId = normalizeDeviceId(
+    (req.body && req.body.deviceId) || req.headers['x-device-id'] || ''
+  );
+  const devicesMap = ensureTenantDevices(tenant);
+  if (deviceId && !isSuper && !hasValidPin && devicesMap[deviceId]) {
+    if (devicesMap[deviceId].revoked) {
+      return res.status(403).json({ success: false, deviceRevoked: true, message: 'Este dispositivo fue anulado por el dueño.' });
+    }
+    if (devicesMap[deviceId].paused) {
+      return res.status(403).json({ success: false, devicePaused: true, message: 'Tu acceso está pausado temporalmente.' });
+    }
+  }
+
+  const { paymentId } = req.params;
+  const payment = (tenant.payments || []).find(p => p.id === paymentId);
+  if (!payment) {
+    return res.status(404).json({ success: false, message: 'Pago no encontrado.' });
+  }
+
+  const rawBranch = (req.body && req.body.branchName) ||
+    req.headers['x-device-name'] ||
+    (deviceId && devicesMap[deviceId] && devicesMap[deviceId].deviceName) ||
+    'Sucursal';
+  const cleanBranch = String(rawBranch).trim().slice(0, 60) || 'Sucursal';
+  const rawClaimer = (req.body && req.body.claimedByName) || cleanBranch;
+  const cleanClaimerName = String(rawClaimer).trim().slice(0, 60) || cleanBranch;
+
+  // Control atómico: si ya fue confirmado por otra sucursal, rechazar con 409 Conflict
+  if (payment.claimedByBranch) {
+    const sameDevice = Boolean(deviceId && payment.claimedByDeviceId && payment.claimedByDeviceId === deviceId);
+    const sameBranch = !deviceId && payment.claimedByBranch.toLowerCase() === cleanBranch.toLowerCase();
+    if (sameDevice || sameBranch) {
+      return res.status(200).json({
+        success: true,
+        alreadyYours: true,
+        payment,
+        message: `Confirmado para ${payment.claimedByBranch}`
+      });
+    }
+    return res.status(409).json({
+      success: false,
+      alreadyClaimed: true,
+      claimedByBranch: payment.claimedByBranch,
+      claimedByDeviceId: payment.claimedByDeviceId || null,
+      claimedByName: payment.claimedByName || payment.claimedByBranch,
+      claimedAt: payment.claimedAt || null,
+      message: `Este pago ya fue cobrado en ${payment.claimedByBranch}.`
+    });
+  }
+
+  payment.claimedByBranch = cleanBranch;
+  payment.claimedByDeviceId = deviceId || null;
+  payment.claimedByName = cleanClaimerName;
+  payment.claimedAt = new Date().toISOString();
+  saveDatabase(tenant);
+
+  const claimEvent = {
+    tenantId: tenant.id,
+    paymentId: payment.id,
+    claimedByBranch: payment.claimedByBranch,
+    claimedByDeviceId: payment.claimedByDeviceId,
+    claimedByName: payment.claimedByName,
+    claimedAt: payment.claimedAt
+  };
+
+  notifySseClients(tenant.id, 'payment_claimed', claimEvent);
+  io.to(`tenant:${tenant.id}`).emit('payment_claimed', claimEvent);
+  console.log(`🏬 [MULTI-SUCURSAL][${tenant.id}] Pago ${payment.id} (S/ ${payment.amount}) confirmado por: ${cleanBranch}`);
+
+  return res.status(200).json({
+    success: true,
+    payment,
+    message: `Pago asignado a ${cleanBranch}`
+  });
+});
+
+// 3d. Modo Multi-Sucursal: Liberar reclamo (protegido por PIN del dueño o Super-Admin)
+app.post('/api/payments/:paymentId/unclaim', (req, res) => {
+  const tenant = resolveTenant(req, true);
+  if (!tenant) return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
+
+  const superKey = (req.headers['x-super-admin-key'] || (req.query && req.query.key) || '').toString().trim();
+  const isSuper = Boolean(superKey && superKey === SUPER_ADMIN_KEY);
+
+  const enteredPin = ((req.body && req.body.pin) || '').toString().trim();
+  const expectedPin = (tenant.adminPin || ADMIN_PIN).toString().trim();
+  const hasValidPin = Boolean(enteredPin && enteredPin === expectedPin);
+
+  if (!isSuper && !hasValidPin) {
+    return res.status(401).json({
+      success: false,
+      message: 'PIN del dueño incorrecto. Solo el dueño puede liberar un pago ya asignado.'
+    });
+  }
+
+  const { paymentId } = req.params;
+  const payment = (tenant.payments || []).find(p => p.id === paymentId);
+  if (!payment) {
+    return res.status(404).json({ success: false, message: 'Pago no encontrado.' });
+  }
+
+  const prevBranch = payment.claimedByBranch;
+  payment.claimedByBranch = null;
+  payment.claimedByDeviceId = null;
+  payment.claimedByName = null;
+  payment.claimedAt = null;
+  saveDatabase(tenant);
+
+  const claimEvent = {
+    tenantId: tenant.id,
+    paymentId: payment.id,
+    claimedByBranch: null,
+    claimedByDeviceId: null,
+    claimedByName: null,
+    claimedAt: null
+  };
+
+  notifySseClients(tenant.id, 'payment_claimed', claimEvent);
+  io.to(`tenant:${tenant.id}`).emit('payment_claimed', claimEvent);
+  console.log(`↩️ [MULTI-SUCURSAL][${tenant.id}] Pago ${payment.id} liberado (estaba en: ${prevBranch || 'ninguna'}).`);
+
+  return res.status(200).json({
+    success: true,
+    payment,
+    message: 'Pago liberado. Ahora puede ser confirmado por la sucursal correcta.'
+  });
 });
 
 // Endpoint SSE: Stream de Pagos en Vivo AISLADO por Negocio para el APK de la Cajera
@@ -1208,6 +1373,7 @@ app.get('/api/payments/stream', (req, res) => {
     licenseValid: license.valid,
     licenseMessage: license.message,
     cajeraActive: tenant.cajeraActive !== false,
+    multiBranch: Boolean(tenant.multiBranch),
     ...(providedKey && providedKey === tenant.apiKey ? { adminPin: tenant.adminPin || ADMIN_PIN } : {}),
     payments: (license.valid && !devicePaused) ? tenant.payments.slice(0, 30) : []
   })}\n\n`);
@@ -1270,7 +1436,8 @@ app.get('/api/payments', (req, res) => {
     tenantId: tenant.id,
     businessName: tenant.name,
     payments: tenant.payments,
-    cajeraActive: tenant.cajeraActive !== false
+    cajeraActive: tenant.cajeraActive !== false,
+    multiBranch: Boolean(tenant.multiBranch)
   });
 });
 
@@ -1284,6 +1451,7 @@ app.get('/api/health', (req, res) => {
     multiTenant: true,
     tenantId: tenant ? tenant.id : DEFAULT_TENANT_ID,
     businessName: tenant ? tenant.name : 'BlasCode POS',
+    multiBranch: Boolean(tenant && tenant.multiBranch),
     licenseValid: license.valid,
     systemTime: new Date().toISOString(),
     apiSecretToken: tenant ? tenant.apiKey : API_SECRET_TOKEN,
@@ -1335,6 +1503,7 @@ app.get('/api/admin/overview', verifySuperAdmin, (req, res) => {
       expiringSoon: license.expiringSoon,
       billingHistory: Array.isArray(t.billingHistory) ? t.billingHistory.slice(0, 24) : [],
       cajeraActive: t.cajeraActive !== false,
+      multiBranch: Boolean(t.multiBranch),
       connectedCashiers: getConnectedCashiersCount(t.id),
       totalPayments: (t.payments || []).length,
       todayCount: todayPayments.length,
@@ -1366,7 +1535,7 @@ app.get('/api/admin/overview', verifySuperAdmin, (req, res) => {
 });
 
 app.post('/api/admin/tenants', verifySuperAdmin, (req, res) => {
-  const { id, name, ownerName, phone, apiKey, adminPin, expiresAt, suspendMessage, monthlyFee, graceDays, billingDay } = req.body || {};
+  const { id, name, ownerName, phone, apiKey, adminPin, expiresAt, suspendMessage, monthlyFee, graceDays, billingDay, multiBranch } = req.body || {};
 
   if (!name || !name.trim()) {
     return res.status(400).json({ success: false, message: 'El nombre del negocio es obligatorio.' });
@@ -1410,6 +1579,7 @@ app.post('/api/admin/tenants', verifySuperAdmin, (req, res) => {
   tenant.monthlyFee = (monthlyFee !== undefined && !isNaN(parseFloat(monthlyFee))) ? Number(parseFloat(monthlyFee).toFixed(2)) : 30.0;
   tenant.graceDays = (graceDays !== undefined && !isNaN(parseInt(graceDays, 10))) ? Math.max(0, parseInt(graceDays, 10)) : 1;
   tenant.billingDay = parsedBillingDay;
+  tenant.multiBranch = Boolean(multiBranch);
   tenant.expiresAt = (expiresAt && expiresAt.trim()) ? expiresAt.trim() : addExactCalendarMonths(todayPeru, 1, parsedBillingDay);
   if (suspendMessage && suspendMessage.trim()) {
     tenant.suspendMessage = suspendMessage.trim();
@@ -1428,15 +1598,17 @@ app.put('/api/admin/tenants/:id', verifySuperAdmin, (req, res) => {
     return res.status(404).json({ success: false, message: 'Negocio no encontrado.' });
   }
 
-  const { name, ownerName, phone, apiKey, adminPin, active, expiresAt, suspendMessage, addDays, monthlyFee, graceDays, billingDay } = req.body || {};
+  const { name, ownerName, phone, apiKey, adminPin, active, expiresAt, suspendMessage, addDays, monthlyFee, graceDays, billingDay, multiBranch } = req.body || {};
 
   if (typeof name === 'string' && name.trim()) tenant.name = name.trim();
   if (typeof ownerName === 'string') tenant.ownerName = ownerName.trim();
   if (typeof phone === 'string') tenant.phone = phone.trim();
   const prevAdminPin = tenant.adminPin || ADMIN_PIN;
+  const prevMultiBranch = Boolean(tenant.multiBranch);
   if (typeof apiKey === 'string' && apiKey.trim()) tenant.apiKey = apiKey.trim();
   if (typeof adminPin === 'string' && adminPin.trim()) tenant.adminPin = adminPin.trim();
   if (typeof active === 'boolean') tenant.active = active;
+  if (typeof multiBranch === 'boolean') tenant.multiBranch = multiBranch;
   if (monthlyFee !== undefined && !isNaN(parseFloat(monthlyFee))) tenant.monthlyFee = Number(parseFloat(monthlyFee).toFixed(2));
   if (graceDays !== undefined && !isNaN(parseInt(graceDays, 10))) tenant.graceDays = Math.max(0, parseInt(graceDays, 10));
   if (billingDay !== undefined && !isNaN(parseInt(billingDay, 10))) tenant.billingDay = Math.min(31, Math.max(1, parseInt(billingDay, 10)));
@@ -1478,6 +1650,22 @@ app.put('/api/admin/tenants/:id', verifySuperAdmin, (req, res) => {
     notifySseClients(tenant.id, 'admin_pin_updated', { adminPin: tenant.adminPin || ADMIN_PIN });
     io.to(`tenant:${tenant.id}`).emit('pin_changed', { tenantId: tenant.id });
     console.log(`🔑 [PIN][${tenant.id}] PIN actualizado y sincronizado en vivo a dispositivos.`);
+  }
+
+  // Si cambió el modo Multi-Sucursal, notificar en vivo a celulares y Panel Web POS
+  if (Boolean(tenant.multiBranch) !== prevMultiBranch) {
+    notifySseClients(tenant.id, 'tenant_config_updated', {
+      tenantId: tenant.id,
+      multiBranch: Boolean(tenant.multiBranch)
+    });
+    io.to(`tenant:${tenant.id}`).emit('init_data', {
+      tenantId: tenant.id,
+      businessName: tenant.name,
+      multiBranch: Boolean(tenant.multiBranch),
+      sales: tenant.sales,
+      payments: tenant.payments
+    });
+    console.log(`🏬 [MULTI-SUCURSAL][${tenant.id}] Modo actualizado: ${tenant.multiBranch ? 'ACTIVADO' : 'DESACTIVADO'}`);
   }
 
   console.log(`🔧 [SUPER-ADMIN] Negocio actualizado: ${tenant.id} | Activo: ${tenant.active} | Vence: ${tenant.expiresAt}`);
@@ -2028,6 +2216,7 @@ app.post('/api/reset', (req, res) => {
   io.to(`tenant:${tenant.id}`).emit('init_data', {
     tenantId: tenant.id,
     businessName: tenant.name,
+    multiBranch: Boolean(tenant.multiBranch),
     sales: tenant.sales,
     payments: tenant.payments
   });
@@ -2054,6 +2243,7 @@ io.on('connection', (socket) => {
   socket.emit('init_data', {
     tenantId: tenant.id,
     businessName: tenant.name,
+    multiBranch: Boolean(tenant.multiBranch),
     sales: tenant.sales,
     payments: tenant.payments
   });

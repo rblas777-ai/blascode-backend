@@ -242,6 +242,13 @@
               <input type="date" id="fExpiresAt" class="form-control">
             </div>
           </div>
+          <div class="mb-3 p-2 rounded border bg-light">
+            <div class="form-check form-switch mb-1">
+              <input class="form-check-input" type="checkbox" id="fMultiBranch">
+              <label class="form-check-label small fw-bold" for="fMultiBranch">🏬 Modo Multi-Sucursal (1 solo Yape compartido en 2+ tiendas)</label>
+            </div>
+            <div class="form-text small mb-0">Si se activa, cada cajera verá el botón <strong>«✅ Es de mi Tienda»</strong> para separar sus cobros y cuadrar caja por sucursal. Si está apagado, opera como negocio independiente normal.</div>
+          </div>
           <div class="mb-2">
             <label class="form-label small fw-semibold">Mensaje personalizado si se suspende (opcional)</label>
             <textarea id="fSuspendMsg" class="form-control" rows="2" placeholder="Déjalo vacío para usar el mensaje ejecutivo automático de BlasCode POS"></textarea>
@@ -586,7 +593,10 @@
         <tr>
           <td><span class="badge-code">${t.id}</span></td>
           <td>
-            <div class="fw-bold">${escapeHtml(t.name)}</div>
+            <div class="fw-bold">
+              ${escapeHtml(t.name)}
+              ${t.multiBranch ? '<span class="badge bg-primary-subtle text-primary border border-primary-subtle ms-1" style="font-size:0.7rem;">🏬 Multi-Sucursal</span>' : ''}
+            </div>
             <div class="small text-muted">${escapeHtml(t.ownerName || '')} ${t.phone ? '• ' + escapeHtml(t.phone) : ''}</div>
           </td>
           <td>
@@ -645,6 +655,7 @@
     document.getElementById('fMonthlyFee').value = '30.00';
     document.getElementById('fGraceDays').value = '1';
     document.getElementById('fExpiresAt').value = addOneExactMonthLocal();
+    document.getElementById('fMultiBranch').checked = false;
     document.getElementById('fSuspendMsg').value = '';
     document.getElementById('btnDeleteTenant').classList.add('d-none');
     tenantModalInstance.show();
@@ -665,6 +676,7 @@
     document.getElementById('fMonthlyFee').value = Number(t.monthlyFee || 30).toFixed(2);
     document.getElementById('fGraceDays').value = t.graceDays ?? 1;
     document.getElementById('fExpiresAt').value = t.expiresAt || '';
+    document.getElementById('fMultiBranch').checked = Boolean(t.multiBranch);
     document.getElementById('fSuspendMsg').value = t.suspendMessage || '';
     const delBtn = document.getElementById('btnDeleteTenant');
     if (t.id === defaultTenantIdGlobal) {
@@ -713,6 +725,7 @@
       monthlyFee: parseFloat(document.getElementById('fMonthlyFee').value) || 30,
       graceDays: parseInt(document.getElementById('fGraceDays').value, 10) || 0,
       expiresAt: document.getElementById('fExpiresAt').value.trim(),
+      multiBranch: Boolean(document.getElementById('fMultiBranch').checked),
       suspendMessage: document.getElementById('fSuspendMsg').value.trim()
     };
 

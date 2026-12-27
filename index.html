@@ -222,6 +222,17 @@
           </div>
         </div>
 
+        <!-- Resumen por Sucursal (solo visible si el negocio tiene Modo Multi-Sucursal activo) -->
+        <div class="card border-primary-subtle bg-white mb-3 d-none" id="branchSummaryStrip">
+          <div class="card-body py-2 px-3">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+              <span class="small fw-bold text-primary"><i class="fa-solid fa-store me-1"></i> Modo Multi-Sucursal · Cuadre de Hoy por Tienda</span>
+              <span class="badge bg-warning-subtle text-dark border border-warning-subtle" id="branchUnclaimedBadge">⏳ Sin confirmar: S/ 0.00 (0)</span>
+            </div>
+            <div class="d-flex flex-wrap gap-2" id="branchSummaryChips"></div>
+          </div>
+        </div>
+
         <div class="tab-content" id="pills-tabContent">
           <!-- Ventas Tab -->
           <div class="tab-pane fade show active" id="sales-content">
@@ -257,6 +268,7 @@
                       <th>Emisor / Remitente</th>
                       <th>Monto</th>
                       <th>Cód. Operación</th>
+                      <th id="thBranchCol" class="d-none">Sucursal</th>
                       <th>Venta Vinculada</th>
                       <th>Hora Captura</th>
                     </tr>
@@ -384,6 +396,7 @@
     const urlParams = new URLSearchParams(window.location.search);
     let currentTenantId = (urlParams.get('tenant') || '').trim().toUpperCase();
     let currentApiKey = 'MI_SECRET_TOKEN_YAPE_PLIN_2026';
+    let currentMultiBranch = false;
 
     const socket = io({
       query: currentTenantId ? { tenant: currentTenantId } : {}
@@ -553,6 +566,9 @@
           if (info.tenantId || info.businessName) {
             updateBusinessHeader(info.tenantId, info.businessName);
           }
+          if (typeof info.multiBranch === 'boolean') {
+            applyMultiBranchUI(info.multiBranch);
+          }
           if (typeof info.licenseValid === 'boolean') {
             setLicenseBanner(info.licenseValid, 'Tu suscripción BlasCode POS se encuentra suspendida o vencida. Contacta a soporte BlasCode (+51 940 787 433).');
           }
@@ -620,6 +636,9 @@
       if (data.tenantId || data.businessName) {
         updateBusinessHeader(data.tenantId, data.businessName);
       }
+      if (typeof data.multiBranch === 'boolean') {
+        applyMultiBranchUI(data.multiBranch);
+      }
       sales = data.sales;
       payments = data.payments;
       renderSales();
@@ -627,6 +646,9 @@
     });
 
     socket.on('payment_received', (data) => {
+      if (typeof data.multiBranch === 'boolean') {
+        applyMultiBranchUI(data.multiBranch);
+      }
       payments.unshift(data.payment);
       if (data.updatedSale) {
         const index = sales.findIndex(s => s.id === data.updatedSale.id);
@@ -637,6 +659,24 @@
       renderSales();
       renderPayments();
       showToast(`¡Pago Recibido! S/ ${data.payment.amount.toFixed(2)} por ${data.payment.wallet.toUpperCase()}`, 'success');
+    });
+
+    socket.on('payment_claimed', (ev) => {
+      if (!ev || !ev.paymentId) return;
+      const target = payments.find(p => p.id === ev.paymentId);
+      if (target) {
+        target.claimedByBranch = ev.claimedByBranch || null;
+        target.claimedByDeviceId = ev.claimedByDeviceId || null;
+        target.claimedByName = ev.claimedByName || null;
+        target.claimedAt = ev.claimedAt || null;
+        updateKPIs();
+        renderPayments();
+        if (ev.claimedByBranch) {
+          showToast(`🏬 S/ ${Number(target.amount || 0).toFixed(2)} confirmado por ${ev.claimedByBranch}`, 'success');
+        } else {
+          showToast(`↩️ Pago ${ev.paymentId} liberado por el dueño`, 'info');
+        }
+      }
     });
 
     socket.on('sale_created', (newSale) => {
@@ -700,6 +740,63 @@
       return new Date(ms - 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
     }
 
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    }
+
+    function applyMultiBranchUI(enabled) {
+      currentMultiBranch = Boolean(enabled);
+      const strip = document.getElementById('branchSummaryStrip');
+      const th = document.getElementById('thBranchCol');
+      if (strip) strip.classList.toggle('d-none', !currentMultiBranch);
+      if (th) th.classList.toggle('d-none', !currentMultiBranch);
+      updateBranchSummary();
+    }
+
+    function updateBranchSummary() {
+      const strip = document.getElementById('branchSummaryStrip');
+      const chipsEl = document.getElementById('branchSummaryChips');
+      const unclaimedBadge = document.getElementById('branchUnclaimedBadge');
+      if (!strip || !chipsEl || !currentMultiBranch) return;
+
+      const todayPeru = getPeruDateStr();
+      const todayPayments = payments.filter(p => p.receivedAt && getPeruDateStr(p.receivedAt) === todayPeru);
+
+      const byBranch = {};
+      let unclaimedTotal = 0;
+      let unclaimedCount = 0;
+
+      todayPayments.forEach(p => {
+        const amt = parseFloat(p.amount) || 0;
+        if (p.claimedByBranch && String(p.claimedByBranch).trim()) {
+          const b = String(p.claimedByBranch).trim();
+          if (!byBranch[b]) byBranch[b] = { total: 0, count: 0 };
+          byBranch[b].total += amt;
+          byBranch[b].count += 1;
+        } else {
+          unclaimedTotal += amt;
+          unclaimedCount += 1;
+        }
+      });
+
+      if (unclaimedBadge) {
+        unclaimedBadge.textContent = `⏳ Sin confirmar: S/ ${unclaimedTotal.toFixed(2)} (${unclaimedCount})`;
+      }
+
+      const entries = Object.entries(byBranch).sort((a, b) => b[1].total - a[1].total);
+      if (entries.length === 0) {
+        chipsEl.innerHTML = '<span class="small text-muted">Aún no hay pagos confirmados por sucursal hoy. Cuando cada cajera presione «✅ Es de mi Tienda», su total aparecerá aquí.</span>';
+      } else {
+        chipsEl.innerHTML = entries.map(([branch, info]) => `
+          <div class="px-3 py-1 rounded border bg-light d-inline-flex align-items-center gap-2">
+            <span class="fw-bold text-dark"><i class="fa-solid fa-store text-success me-1"></i>${escapeHtml(branch)}</span>
+            <span class="badge bg-success fs-6">S/ ${info.total.toFixed(2)}</span>
+            <span class="small text-muted">(${info.count})</span>
+          </div>
+        `).join('');
+      }
+    }
+
     function updateKPIs() {
       const todayPeru = getPeruDateStr();
       const todayPayments = payments.filter(p => p.receivedAt && getPeruDateStr(p.receivedAt) === todayPeru);
@@ -721,6 +818,7 @@
       if (kpiYape) kpiYape.textContent = `S/ ${yapeTotal.toFixed(2)}`;
       if (kpiPlin) kpiPlin.textContent = `S/ ${plinTotal.toFixed(2)}`;
       if (kpiPaid) kpiPaid.textContent = `${todayPayments.length} pagos hoy`;
+      updateBranchSummary();
     }
 
     function exportToExcel() {
@@ -728,10 +826,17 @@
         alert("No hay pagos ni ventas registradas para exportar.");
         return;
       }
-      let csv = "\uFEFFID Pago,Billetera,Emisor / Cliente,Monto (S/),Cod Seguridad / Op,Venta Vinculada,Fecha y Hora\n";
+      const includeBranchCols = currentMultiBranch || payments.some(p => p.claimedByBranch);
+      let csv = includeBranchCols
+        ? "\uFEFFID Pago,Billetera,Emisor / Cliente,Monto (S/),Cod Seguridad / Op,Sucursal,Confirmado Por,Venta Vinculada,Fecha y Hora\n"
+        : "\uFEFFID Pago,Billetera,Emisor / Cliente,Monto (S/),Cod Seguridad / Op,Venta Vinculada,Fecha y Hora\n";
       payments.forEach(p => {
         const dateStr = p.receivedAt ? new Date(p.receivedAt).toLocaleString('es-PE') : '-';
-        csv += `"${p.id}","${(p.wallet || '').toUpperCase()}","${(p.senderName || '').replace(/"/g, '""')}","${(parseFloat(p.amount) || 0).toFixed(2)}","${p.referenceCode || '-'}","${p.matchedSaleId || 'Directo'}","${dateStr}"\n`;
+        if (includeBranchCols) {
+          csv += `"${p.id}","${(p.wallet || '').toUpperCase()}","${(p.senderName || '').replace(/"/g, '""')}","${(parseFloat(p.amount) || 0).toFixed(2)}","${p.referenceCode || '-'}","${(p.claimedByBranch || 'Sin confirmar').replace(/"/g, '""')}","${(p.claimedByName || '-').replace(/"/g, '""')}","${p.matchedSaleId || 'Directo'}","${dateStr}"\n`;
+        } else {
+          csv += `"${p.id}","${(p.wallet || '').toUpperCase()}","${(p.senderName || '').replace(/"/g, '""')}","${(parseFloat(p.amount) || 0).toFixed(2)}","${p.referenceCode || '-'}","${p.matchedSaleId || 'Directo'}","${dateStr}"\n`;
+        }
       });
 
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -810,6 +915,14 @@
           const m = pay.rawNotification.match(/(?:Confirmaci[oó]n de Pago|Te yapearon!?|Plin de)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ\s\.\*]{2,45}?)\s+(?:te\s+envi[oó]|te\s+yape[oó]|por\s+S\/)/i);
           if (m && m[1]) displaySender = m[1].trim();
         }
+        const branchCellHtml = currentMultiBranch
+          ? `<td>${
+              pay.claimedByBranch
+                ? `<span class="badge bg-success-subtle text-success border border-success-subtle"><i class="fa-solid fa-store me-1"></i>${escapeHtml(pay.claimedByBranch)}</span>
+                   <button class="btn btn-sm btn-link text-danger p-0 ms-1 text-decoration-none" style="font-size:0.75rem;" title="Liberar asignación (PIN del dueño)" onclick="unclaimPayment('${pay.id}')"><i class="fa-solid fa-rotate-left"></i> Liberar</button>`
+                : `<span class="badge bg-warning-subtle text-dark border border-warning-subtle">⏳ Sin confirmar</span>`
+            }</td>`
+          : '';
         return `
         <tr>
           <td>
@@ -817,17 +930,36 @@
               ${pay.wallet.toUpperCase()}
             </span>
           </td>
-          <td class="fw-bold">${displaySender}</td>
+          <td class="fw-bold">${escapeHtml(displaySender)}</td>
           <td class="fw-bold text-success fs-6">S/ ${pay.amount.toFixed(2)}</td>
-          <td><code class="text-dark">${pay.referenceCode}</code></td>
+          <td><code class="text-dark">${escapeHtml(pay.referenceCode)}</code></td>
+          ${branchCellHtml}
           <td>
             ${pay.matchedSaleId 
-              ? `<span class="badge bg-success"><i class="fa-solid fa-check me-1"></i>${pay.matchedSaleId}</span>` 
+              ? `<span class="badge bg-success"><i class="fa-solid fa-check me-1"></i>${escapeHtml(pay.matchedSaleId)}</span>` 
               : `<button class="btn btn-sm btn-outline-primary py-0 px-2 fw-bold" onclick="linkPayment('${pay.id}')"><i class="fa-solid fa-link me-1"></i>Vincular / Crear Venta</button>`}
           </td>
           <td class="small text-muted">${new Date(pay.receivedAt).toLocaleTimeString()}</td>
         </tr>
       `}).join('');
+    }
+
+    async function unclaimPayment(paymentId) {
+      const pin = prompt('🔒 Ingresa el PIN del dueño para liberar este pago y permitir que otra tienda lo confirme:');
+      if (!pin || !pin.trim()) return;
+      try {
+        const res = await fetch(`/api/payments/${encodeURIComponent(paymentId)}/unclaim${tenantQuerySuffix()}`, {
+          method: 'POST',
+          headers: tenantHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ pin: pin.trim() })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          alert('❌ ' + (data.message || 'PIN incorrecto'));
+        }
+      } catch (_e) {
+        alert('❌ Error de conexión con el servidor.');
+      }
     }
 
     async function linkPayment(paymentId) {

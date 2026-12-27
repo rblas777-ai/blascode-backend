@@ -48,6 +48,33 @@
 </head>
 <body>
 
+  <!-- Pantalla Ejecutiva de Bloqueo Total por Suspensión / Deuda / Baja -->
+  <div id="posLicenseLockOverlay" class="position-fixed top-0 start-0 w-100 h-100 d-none align-items-center justify-content-center p-3" style="z-index: 10500; background: linear-gradient(145deg, #070d19 0%, #0f172a 55%, #1e1b4b 100%);">
+    <div class="card border-0 shadow-lg p-4 p-md-5 text-center text-white" style="max-width: 480px; width: 100%; border-radius: 22px; background: #111c33; border: 1px solid rgba(255,255,255,0.1) !important;">
+      <div class="mb-3">
+        <img src="/logo_blascode.png" alt="BlasCode" height="58" class="rounded bg-white p-2 shadow-sm">
+      </div>
+      <div class="mb-3">
+        <span class="badge bg-danger bg-opacity-25 text-danger border border-danger border-opacity-50 px-3 py-2 rounded-pill fw-bold" style="letter-spacing: 0.5px;">
+          <i class="fa-solid fa-lock me-1"></i> SERVICIO SUSPENDIDO
+        </span>
+      </div>
+      <h4 class="fw-bold mb-1" id="posLockTitle">Servicio Temporalmente Suspendido</h4>
+      <div class="small text-info fw-semibold mb-3" id="posLockBusinessBadge"></div>
+      <div class="p-3 rounded-3 text-start mb-3" style="background: rgba(15, 23, 42, 0.78); border: 1px solid rgba(148, 163, 184, 0.18);">
+        <p class="mb-0 text-light" id="posLockMessage" style="line-height: 1.55; font-size: 0.94rem;">
+          Su servicio BlasCode POS se encuentra suspendido. Comuníquese con Soporte Ejecutivo BlasCode al WhatsApp +51 940 787 433.
+        </p>
+      </div>
+      <div class="small text-secondary mb-4">
+        <i class="fa-solid fa-shield-halved me-1 text-info"></i> Su historial y registros permanecen resguardados de forma segura.
+      </div>
+      <button type="button" class="btn btn-danger btn-lg w-100 fw-bold rounded-3" onclick="closeLockedWindow()">
+        Cerrar
+      </button>
+    </div>
+  </div>
+
   <!-- Pantalla de Seguridad por PIN del Negocio -->
   <div id="posPinOverlay">
     <div class="pin-lock-card text-center">
@@ -482,10 +509,20 @@
           return true;
         }
         if (!silent && errEl) {
+          if (res.status === 403 && data.licenseExpired) {
+            setLicenseBanner(false, data.message, data.reason);
+            return false;
+          }
           errEl.textContent = data.message || 'PIN incorrecto.';
           errEl.classList.remove('d-none');
         }
-        if (silent) lockPosPanel();
+        if (silent) {
+          if (res.status === 403 && data.licenseExpired) {
+            setLicenseBanner(false, data.message, data.reason);
+            return false;
+          }
+          lockPosPanel();
+        }
         return false;
       } catch (_e) {
         if (!silent && errEl) {
@@ -570,7 +607,7 @@
             applyMultiBranchUI(info.multiBranch);
           }
           if (typeof info.licenseValid === 'boolean') {
-            setLicenseBanner(info.licenseValid, 'Tu suscripción BlasCode POS se encuentra suspendida o vencida. Contacta a soporte BlasCode (+51 940 787 433).');
+            setLicenseBanner(info.licenseValid, info.licenseMessage || 'Tu suscripción BlasCode POS se encuentra suspendida o vencida. Contacta a soporte BlasCode (+51 940 787 433).', info.licenseReason);
           }
           if (info.apiSecretToken) {
             currentApiKey = info.apiSecretToken;
@@ -616,20 +653,48 @@
       updateTunnelUI(url);
     });
 
-    function setLicenseBanner(valid, msg) {
+    function closeLockedWindow() {
+      try { window.close(); } catch (_e) {}
+      try { window.location.replace('about:blank'); } catch (_e) {}
+    }
+
+    function setLicenseBanner(valid, msg, reason = '') {
+      const lockOverlay = document.getElementById('posLicenseLockOverlay');
+      const lockTitle = document.getElementById('posLockTitle');
+      const lockBiz = document.getElementById('posLockBusinessBadge');
+      const lockMsg = document.getElementById('posLockMessage');
+      const mainApp = document.getElementById('posMainApp');
+      const pinOverlay = document.getElementById('posPinOverlay');
       const banner = document.getElementById('licenseSuspendedBanner');
-      const txt = document.getElementById('licenseSuspendedMsg');
-      if (!banner) return;
+      if (!lockOverlay) return;
+
       if (!valid) {
-        if (txt && msg) txt.textContent = msg;
-        banner.classList.remove('d-none');
+        if (lockTitle) {
+          lockTitle.textContent = reason === 'DELETED'
+            ? 'Cuenta Dada de Baja'
+            : (reason === 'EXPIRED' ? 'Servicio Suspendido por Falta de Pago' : 'Servicio Temporalmente Suspendido');
+        }
+        if (lockBiz) {
+          lockBiz.textContent = currentTenantId ? `Código de Negocio: ${currentTenantId}` : '';
+        }
+        if (lockMsg && msg) lockMsg.textContent = msg;
+        if (mainApp) mainApp.classList.add('d-none');
+        if (pinOverlay) pinOverlay.classList.add('d-none');
+        if (banner) banner.classList.add('d-none');
+        lockOverlay.classList.remove('d-none');
+        lockOverlay.classList.add('d-flex');
       } else {
-        banner.classList.add('d-none');
+        lockOverlay.classList.add('d-none');
+        lockOverlay.classList.remove('d-flex');
+        if (banner) banner.classList.add('d-none');
       }
     }
 
     socket.on('license_status', (data) => {
-      setLicenseBanner(data.active !== false, data.message);
+      setLicenseBanner(data.active !== false, data.message, data.reason || '');
+      if (data.active !== false) {
+        window.location.reload();
+      }
     });
 
     socket.on('init_data', (data) => {

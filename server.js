@@ -313,6 +313,16 @@ function buildExecutiveSuspensionMessage(tenant, isManual = false) {
   return `Estimado cliente de ${tenant.name}: le informamos que su servicio BlasCode POS (cuota mensual S/ ${fee}, vencida el ${dueHuman}) ha sido suspendido automáticamente tras cumplirse el periodo de gracia. Para reactivar su servicio en menos de 1 minuto, realice su pago vía Yape o Plin al 940 787 433 y envíe su constancia a Soporte BlasCode.`;
 }
 
+function buildDeletedAccountMessage(tenantId) {
+  const code = tenantId ? ` (${tenantId})` : '';
+  return `Estimado cliente${code}: le informamos que su cuenta ha sido dada de baja en BlasCode POS. Para mayor información o reactivación del servicio, comuníquese con Soporte Ejecutivo BlasCode al WhatsApp +51 940 787 433.`;
+}
+
+function getExplicitTenantId(req) {
+  const raw = req.headers['x-tenant-id'] || (req.query && req.query.tenant) || (req.body && req.body.tenantId) || '';
+  return normalizeTenantId(raw);
+}
+
 // Verificar si la licencia de un negocio está activa, en periodo de gracia o bloqueada automáticamente
 function evaluateTenantLicense(tenant) {
   if (!tenant) {
@@ -376,6 +386,18 @@ function evaluateTenantLicense(tenant) {
 
 // Middleware: autenticar negocio + token + licencia para Webhook
 function verifyWebhookTenant(req, res, next) {
+  const explicitId = getExplicitTenantId(req);
+  if (explicitId && !database.tenants[explicitId]) {
+    return res.status(403).json({
+      success: false,
+      licenseExpired: true,
+      reason: 'DELETED',
+      tenantId: explicitId,
+      businessName: explicitId,
+      message: buildDeletedAccountMessage(explicitId)
+    });
+  }
+
   const tenant = resolveTenant(req, true);
   if (!tenant) {
     return res.status(404).json({
@@ -622,9 +644,24 @@ app.get('/api/app/version', (req, res) => {
   const apkPath = resolvePublicFile('Lector-Yape-Plin-POS.apk');
   const apkSizeBytes = fs.existsSync(apkPath) ? fs.statSync(apkPath).size : 0;
 
-  // Si el APK envía su negocio o dispositivo y la cuenta está bloqueada/suspendida o revocada, NO ofrecer actualización OTA
+  // Si el APK envía su negocio o dispositivo y la cuenta está bloqueada/suspendida/dada de baja o revocada, NO ofrecer actualización OTA
   const rawTenantId = req.headers['x-tenant-id'] || (req.query && req.query.tenant) || '';
   const cleanTenantId = normalizeTenantId(rawTenantId);
+  if (cleanTenantId && !database.tenants[cleanTenantId]) {
+    return res.json({
+      success: true,
+      updateBlocked: true,
+      licenseValid: false,
+      deviceRevoked: false,
+      versionCode: 0,
+      versionName: release.versionName || '2.0.0',
+      apkUrl: '',
+      apkSizeBytes: 0,
+      notes: buildDeletedAccountMessage(cleanTenantId),
+      mandatory: false,
+      updatedAt: release.updatedAt || new Date().toISOString()
+    });
+  }
   if (cleanTenantId && database.tenants[cleanTenantId]) {
     const tenant = database.tenants[cleanTenantId];
     const license = evaluateTenantLicense(tenant);
@@ -665,6 +702,25 @@ app.get('/api/app/version', (req, res) => {
 
 // Verificar código de negocio, clave, licencia y si el dispositivo fue revocado
 app.get('/api/tenant/verify', (req, res) => {
+  const explicitId = getExplicitTenantId(req);
+  if (explicitId && !database.tenants[explicitId]) {
+    return res.json({
+      success: true,
+      tenantId: explicitId,
+      businessName: explicitId,
+      ownerName: '',
+      licenseValid: false,
+      licenseReason: 'DELETED',
+      licenseMessage: buildDeletedAccountMessage(explicitId),
+      daysRemaining: -1,
+      expiringSoon: false,
+      expiresAt: '',
+      cajeraActive: false,
+      multiBranch: false,
+      deviceRevoked: false
+    });
+  }
+
   const tenant = resolveTenant(req, false) || resolveTenant(req, true);
   if (!tenant) {
     return res.status(404).json({
@@ -717,9 +773,29 @@ app.get('/api/tenant/verify', (req, res) => {
 
 // Login por PIN de 4 dígitos para el Panel Web POS del cliente (/?tenant=CODIGO)
 app.post('/api/tenant/pin-login', (req, res) => {
+  const explicitId = getExplicitTenantId(req);
+  if (explicitId && !database.tenants[explicitId]) {
+    return res.status(403).json({
+      success: false,
+      licenseExpired: true,
+      reason: 'DELETED',
+      message: buildDeletedAccountMessage(explicitId)
+    });
+  }
   const tenant = resolveTenant(req, true);
   if (!tenant) {
     return res.status(404).json({ success: false, message: 'Negocio no encontrado.' });
+  }
+  const license = evaluateTenantLicense(tenant);
+  if (!license.valid) {
+    return res.status(403).json({
+      success: false,
+      licenseExpired: true,
+      reason: license.reason,
+      tenantId: tenant.id,
+      businessName: tenant.name,
+      message: license.message
+    });
   }
   const entered = ((req.body && req.body.pin) || '').toString().trim();
   const expected = (tenant.adminPin || ADMIN_PIN).toString().trim();
@@ -1309,6 +1385,23 @@ app.post('/api/payments/:paymentId/unclaim', (req, res) => {
 
 // Endpoint SSE: Stream de Pagos en Vivo AISLADO por Negocio para el APK de la Cajera
 app.get('/api/payments/stream', (req, res) => {
+  const explicitId = getExplicitTenantId(req);
+  if (explicitId && !database.tenants[explicitId]) {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+      'Access-Control-Allow-Origin': '*'
+    });
+    res.write(`event: license_status\ndata: ${JSON.stringify({
+      active: false,
+      reason: 'DELETED',
+      message: buildDeletedAccountMessage(explicitId)
+    })}\n\n`);
+    res.end();
+    return;
+  }
+
   const tenant = resolveTenant(req, true);
   if (!tenant) {
     return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
@@ -1473,6 +1566,24 @@ app.get('/api/payments', (req, res) => {
 
 // 5. Estado de salud del servicio e info de negocio para QR
 app.get('/api/health', (req, res) => {
+  const explicitId = getExplicitTenantId(req);
+  if (explicitId && !database.tenants[explicitId]) {
+    return res.json({
+      status: 'ok',
+      blascodePos: true,
+      multiTenant: true,
+      tenantId: explicitId,
+      businessName: explicitId,
+      multiBranch: false,
+      licenseValid: false,
+      licenseReason: 'DELETED',
+      licenseMessage: buildDeletedAccountMessage(explicitId),
+      systemTime: new Date().toISOString(),
+      port: PORT,
+      localIPs: [],
+      publicTunnelUrl: null
+    });
+  }
   const tenant = resolveTenant(req, true);
   const license = evaluateTenantLicense(tenant);
   res.json({
@@ -1483,8 +1594,10 @@ app.get('/api/health', (req, res) => {
     businessName: tenant ? tenant.name : 'BlasCode POS',
     multiBranch: Boolean(tenant && tenant.multiBranch),
     licenseValid: license.valid,
+    licenseReason: license.reason,
+    licenseMessage: license.message,
     systemTime: new Date().toISOString(),
-    apiSecretToken: tenant ? tenant.apiKey : API_SECRET_TOKEN,
+    apiSecretToken: (tenant && license.valid) ? tenant.apiKey : '',
     port: PORT,
     localIPs: getLocalIPs(),
     publicTunnelUrl: publicTunnelUrl ? `${publicTunnelUrl}/api/webhook/payment` : null
@@ -1829,11 +1942,29 @@ app.delete('/api/admin/tenants/:id', verifySuperAdmin, (req, res) => {
   if (!database.tenants[tenantId]) {
     return res.status(404).json({ success: false, message: 'Negocio no encontrado.' });
   }
-  disconnectAndRevokeSse(tenantId, null, 'DELETED', 'Este negocio ha sido dado de baja en BlasCode POS.');
+  const deletedMsg = buildDeletedAccountMessage(tenantId);
+  // Notificar bloqueo ejecutivo en vivo (SIN borrar historial local del celular) y cerrar conexiones SSE
+  notifySseClients(tenantId, 'license_status', {
+    active: false,
+    reason: 'DELETED',
+    message: deletedMsg
+  });
+  io.to(`tenant:${tenantId}`).emit('license_status', {
+    active: false,
+    reason: 'DELETED',
+    message: deletedMsg
+  });
+  sseClients = sseClients.filter(client => {
+    if (client.tenantId === tenantId) {
+      try { client.res.end(); } catch (e) {}
+      return false;
+    }
+    return true;
+  });
   delete database.tenants[tenantId];
   deleteTenantFromDb(tenantId);
   saveDatabase();
-  console.log(`🗑️ [SUPER-ADMIN] Negocio eliminado: ${tenantId}`);
+  console.log(`🗑️ [SUPER-ADMIN] Negocio dado de baja: ${tenantId}`);
   res.json({ success: true, message: `Negocio ${tenantId} eliminado correctamente.` });
 });
 
@@ -2258,6 +2389,15 @@ app.post('/api/reset', (req, res) => {
 io.on('connection', (socket) => {
   const rawTenant = socket.handshake.query && socket.handshake.query.tenant;
   const cleanId = normalizeTenantId(rawTenant);
+  if (cleanId && !database.tenants[cleanId]) {
+    socket.emit('license_status', {
+      active: false,
+      reason: 'DELETED',
+      message: buildDeletedAccountMessage(cleanId)
+    });
+    return;
+  }
+
   const tenant = (cleanId && database.tenants[cleanId])
     ? database.tenants[cleanId]
     : (database.tenants[DEFAULT_TENANT_ID] || Object.values(database.tenants)[0]);
@@ -2269,6 +2409,17 @@ io.on('connection', (socket) => {
 
   socket.join(`tenant:${tenant.id}`);
   console.log(`[WEBSOCKET][${tenant.id}] Panel web conectado: ${socket.id}`);
+
+  const license = evaluateTenantLicense(tenant);
+  if (!license.valid) {
+    socket.emit('license_status', {
+      active: false,
+      reason: license.reason,
+      message: license.message,
+      expiresAt: tenant.expiresAt
+    });
+    return;
+  }
 
   socket.emit('init_data', {
     tenantId: tenant.id,

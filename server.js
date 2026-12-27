@@ -621,8 +621,38 @@ app.get('/api/app/version', (req, res) => {
   const release = database.appRelease || {};
   const apkPath = resolvePublicFile('Lector-Yape-Plin-POS.apk');
   const apkSizeBytes = fs.existsSync(apkPath) ? fs.statSync(apkPath).size : 0;
+
+  // Si el APK envía su negocio o dispositivo y la cuenta está bloqueada/suspendida o revocada, NO ofrecer actualización OTA
+  const rawTenantId = req.headers['x-tenant-id'] || (req.query && req.query.tenant) || '';
+  const cleanTenantId = normalizeTenantId(rawTenantId);
+  if (cleanTenantId && database.tenants[cleanTenantId]) {
+    const tenant = database.tenants[cleanTenantId];
+    const license = evaluateTenantLicense(tenant);
+    const deviceId = normalizeDeviceId(req.headers['x-device-id'] || (req.query && req.query.deviceId) || '');
+    const devices = ensureTenantDevices(tenant);
+    const isRevoked = Boolean(deviceId && devices[deviceId] && devices[deviceId].revoked);
+    const isPaused = Boolean(deviceId && devices[deviceId] && devices[deviceId].paused);
+
+    if (!license.valid || isRevoked || isPaused) {
+      return res.json({
+        success: true,
+        updateBlocked: true,
+        licenseValid: license.valid,
+        deviceRevoked: isRevoked,
+        versionCode: 0,
+        versionName: release.versionName || '2.0.0',
+        apkUrl: '',
+        apkSizeBytes: 0,
+        notes: license.message || 'Servicio suspendido.',
+        mandatory: false,
+        updatedAt: release.updatedAt || new Date().toISOString()
+      });
+    }
+  }
+
   res.json({
     success: true,
+    updateBlocked: false,
     versionCode: release.versionCode || 3,
     versionName: release.versionName || '2.0.0',
     apkUrl: release.apkUrl || '/descargar-apk',

@@ -62,6 +62,34 @@ function getPeruDateString(offsetDays = 0) {
   return new Date(peruMs).toISOString().slice(0, 10);
 }
 
+const PAYMENT_RETENTION_DAYS = 15;
+
+function getPeruDateFromIso(isoStr) {
+  if (!isoStr) return '';
+  const ms = Date.parse(isoStr);
+  if (isNaN(ms)) return '';
+  return new Date(ms - 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+// Retención automática: conserva únicamente los últimos 15 días (hora Perú) para mantener el servidor liviano
+function pruneOldPayments(tenant) {
+  if (!tenant || !Array.isArray(tenant.payments)) return false;
+  const cutoffDate = getPeruDateString(-(PAYMENT_RETENTION_DAYS - 1));
+  const before = tenant.payments.length;
+  let filtered = tenant.payments.filter(p => {
+    const d = getPeruDateFromIso(p && p.receivedAt);
+    return !d || d >= cutoffDate;
+  });
+  if (filtered.length > 1500) {
+    filtered = filtered.slice(0, 1500);
+  }
+  if (filtered.length !== before) {
+    tenant.payments = filtered;
+    return true;
+  }
+  return false;
+}
+
 // Sumar N meses calendario exactos respetando el día fijo de cobro (ej: 21 Dic -> 21 Ene -> 21 Feb)
 function addExactCalendarMonths(baseDateStr, monthsToAdd = 1, preferredDay = null) {
   const ref = (baseDateStr && /^\d{4}-\d{2}-\d{2}$/.test(baseDateStr)) ? baseDateStr : getPeruDateString();
@@ -1087,9 +1115,7 @@ app.post('/api/webhook/payment', verifyWebhookTenant, (req, res) => {
     }
 
     tenant.payments.unshift(paymentRecord);
-    if (tenant.payments.length > 300) {
-      tenant.payments = tenant.payments.slice(0, 300);
-    }
+    pruneOldPayments(tenant);
     tenant.lastPaymentAt = paymentRecord.receivedAt;
     saveDatabase(tenant);
 
@@ -1487,6 +1513,10 @@ app.get('/api/payments/stream', (req, res) => {
   const currentDevice = deviceId ? devicesMap[deviceId] : null;
   const devicePaused = Boolean(currentDevice && currentDevice.paused);
 
+  if (pruneOldPayments(tenant)) {
+    saveDatabase(tenant);
+  }
+
   res.write(`event: init\ndata: ${JSON.stringify({
     status: 'connected',
     tenantId: tenant.id,
@@ -1494,11 +1524,13 @@ app.get('/api/payments/stream', (req, res) => {
     deviceId: deviceId || null,
     devicePaused,
     licenseValid: license.valid,
+    licenseReason: license.reason,
     licenseMessage: license.message,
     cajeraActive: tenant.cajeraActive !== false,
     multiBranch: Boolean(tenant.multiBranch),
+    retentionDays: PAYMENT_RETENTION_DAYS,
     ...(providedKey && providedKey === tenant.apiKey ? { adminPin: tenant.adminPin || ADMIN_PIN } : {}),
-    payments: (license.valid && !devicePaused) ? tenant.payments.slice(0, 30) : []
+    payments: (license.valid && !devicePaused) ? tenant.payments.slice(0, 100) : []
   })}\n\n`);
 
   if (!license.valid) {
@@ -1550,15 +1582,79 @@ app.post('/api/caja/status', (req, res) => {
   return res.status(400).json({ success: false, message: 'Parámetro active (boolean) requerido' });
 });
 
-// 4. Obtener pagos capturados del negocio
+// 4. Obtener pagos capturados del negocio (últimos 15 días, con filtro opcional ?date=YYYY-MM-DD)
 app.get('/api/payments', (req, res) => {
+  const explicitId = getExplicitTenantId(req);
+  if (explicitId && !database.tenants[explicitId]) {
+    return res.status(403).json({
+      success: false,
+      licenseExpired: true,
+      reason: 'DELETED',
+      message: buildDeletedAccountMessage(explicitId)
+    });
+  }
   const tenant = resolveTenant(req, true);
   if (!tenant) return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
+
+  const license = evaluateTenantLicense(tenant);
+  if (!license.valid) {
+    return res.status(403).json({
+      success: false,
+      licenseExpired: true,
+      reason: license.reason,
+      tenantId: tenant.id,
+      businessName: tenant.name,
+      message: license.message
+    });
+  }
+
+  if (pruneOldPayments(tenant)) {
+    saveDatabase(tenant);
+  }
+
+  const todayPeru = getPeruDateString();
+  const dateParam = ((req.query && req.query.date) || '').toString().trim();
+  const allPayments = Array.isArray(tenant.payments) ? tenant.payments : [];
+  const filteredPayments = (dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam))
+    ? allPayments.filter(p => getPeruDateFromIso(p.receivedAt) === dateParam)
+    : allPayments;
+
+  const datesSet = new Set([todayPeru]);
+  for (const p of allPayments) {
+    const d = getPeruDateFromIso(p.receivedAt);
+    if (d) datesSet.add(d);
+  }
+  const availableDates = Array.from(datesSet).sort().reverse();
+
+  let yape = 0, plin = 0, yapeCount = 0, plinCount = 0;
+  for (const p of filteredPayments) {
+    const amt = parseFloat(p.amount) || 0;
+    if ((p.wallet || '').toLowerCase().includes('plin')) {
+      plin += amt;
+      plinCount++;
+    } else {
+      yape += amt;
+      yapeCount++;
+    }
+  }
+
   res.json({
     success: true,
     tenantId: tenant.id,
     businessName: tenant.name,
-    payments: tenant.payments,
+    todayPeru,
+    retentionDays: PAYMENT_RETENTION_DAYS,
+    dateFilter: dateParam || 'all',
+    availableDates,
+    summary: {
+      total: Number((yape + plin).toFixed(2)),
+      yape: Number(yape.toFixed(2)),
+      plin: Number(plin.toFixed(2)),
+      yapeCount,
+      plinCount,
+      count: filteredPayments.length
+    },
+    payments: filteredPayments,
     cajeraActive: tenant.cajeraActive !== false,
     multiBranch: Boolean(tenant.multiBranch)
   });

@@ -731,6 +731,7 @@
       const target = payments.find(p => p.id === ev.paymentId);
       if (target) {
         target.claimedByBranch = ev.claimedByBranch || null;
+        target.claimedByColor = ev.claimedByColor || null;
         target.claimedByDeviceId = ev.claimedByDeviceId || null;
         target.claimedByName = ev.claimedByName || null;
         target.claimedAt = ev.claimedAt || null;
@@ -818,6 +819,17 @@
       updateBranchSummary();
     }
 
+    const WEB_BRANCH_COLORS = ['#1D4ED8', '#047857', '#7C3AED', '#B45309', '#BE185D', '#0E7490'];
+    function getBranchColorWeb(branchName, explicitColor) {
+      if (typeof explicitColor === 'string' && /^#[0-9A-Fa-f]{6}$/.test(explicitColor.trim())) {
+        return explicitColor.trim();
+      }
+      const clean = String(branchName || 'Sucursal').trim().toLowerCase();
+      let h = 0;
+      for (let i = 0; i < clean.length; i++) h = ((h << 5) - h + clean.charCodeAt(i)) | 0;
+      return WEB_BRANCH_COLORS[Math.abs(h) % WEB_BRANCH_COLORS.length];
+    }
+
     function updateBranchSummary() {
       const strip = document.getElementById('branchSummaryStrip');
       const chipsEl = document.getElementById('branchSummaryChips');
@@ -835,9 +847,11 @@
         const amt = parseFloat(p.amount) || 0;
         if (p.claimedByBranch && String(p.claimedByBranch).trim()) {
           const b = String(p.claimedByBranch).trim();
-          if (!byBranch[b]) byBranch[b] = { total: 0, count: 0 };
+          const col = getBranchColorWeb(b, p.claimedByColor);
+          if (!byBranch[b]) byBranch[b] = { total: 0, count: 0, color: col };
           byBranch[b].total += amt;
           byBranch[b].count += 1;
+          if (p.claimedByColor) byBranch[b].color = col;
         } else {
           unclaimedTotal += amt;
           unclaimedCount += 1;
@@ -853,9 +867,9 @@
         chipsEl.innerHTML = '<span class="small text-muted">Aún no hay pagos confirmados por sucursal hoy. Cuando cada cajera presione «✅ Es de mi Tienda», su total aparecerá aquí.</span>';
       } else {
         chipsEl.innerHTML = entries.map(([branch, info]) => `
-          <div class="px-3 py-1 rounded border bg-light d-inline-flex align-items-center gap-2">
-            <span class="fw-bold text-dark"><i class="fa-solid fa-store text-success me-1"></i>${escapeHtml(branch)}</span>
-            <span class="badge bg-success fs-6">S/ ${info.total.toFixed(2)}</span>
+          <div class="px-3 py-1 rounded border bg-white d-inline-flex align-items-center gap-2 shadow-sm" style="border-left: 5px solid ${info.color} !important;">
+            <span class="fw-bold" style="color:${info.color};"><i class="fa-solid fa-store me-1"></i>${escapeHtml(branch)}</span>
+            <span class="badge fs-6" style="background-color:${info.color};">S/ ${info.total.toFixed(2)}</span>
             <span class="small text-muted">(${info.count})</span>
           </div>
         `).join('');
@@ -980,10 +994,11 @@
           const m = pay.rawNotification.match(/(?:Confirmaci[oó]n de Pago|Te yapearon!?|Plin de)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ\s\.\*]{2,45}?)\s+(?:te\s+envi[oó]|te\s+yape[oó]|por\s+S\/)/i);
           if (m && m[1]) displaySender = m[1].trim();
         }
+        const bColor = pay.claimedByBranch ? getBranchColorWeb(pay.claimedByBranch, pay.claimedByColor) : '';
         const branchCellHtml = currentMultiBranch
           ? `<td>${
               pay.claimedByBranch
-                ? `<span class="badge bg-success-subtle text-success border border-success-subtle"><i class="fa-solid fa-store me-1"></i>${escapeHtml(pay.claimedByBranch)}</span>
+                ? `<span class="badge text-white" style="background-color:${bColor};"><i class="fa-solid fa-store me-1"></i>${escapeHtml(pay.claimedByBranch)}</span>
                    <button class="btn btn-sm btn-link text-danger p-0 ms-1 text-decoration-none" style="font-size:0.75rem;" title="Liberar asignación (PIN del dueño)" onclick="unclaimPayment('${pay.id}')"><i class="fa-solid fa-rotate-left"></i> Liberar</button>`
                 : `<span class="badge bg-warning-subtle text-dark border border-warning-subtle">⏳ Sin confirmar</span>`
             }</td>`

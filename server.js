@@ -71,6 +71,27 @@ function getPeruDateFromIso(isoStr) {
   return new Date(ms - 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
+const BRANCH_COLOR_PALETTE = [
+  '#1D4ED8', // Azul Ejecutivo
+  '#047857', // Esmeralda
+  '#7C3AED', // Violeta
+  '#B45309', // Ámbar
+  '#BE185D', // Coral
+  '#0E7490'  // Turquesa
+];
+
+function resolveBranchColor(branchName, explicitColor) {
+  if (typeof explicitColor === 'string' && /^#[0-9A-Fa-f]{6}$/.test(explicitColor.trim())) {
+    return explicitColor.trim().toUpperCase();
+  }
+  const clean = String(branchName || 'Sucursal').trim().toLowerCase();
+  let hash = 0;
+  for (let i = 0; i < clean.length; i++) {
+    hash = ((hash << 5) - hash + clean.charCodeAt(i)) | 0;
+  }
+  return BRANCH_COLOR_PALETTE[Math.abs(hash) % BRANCH_COLOR_PALETTE.length];
+}
+
 // Retención automática: conserva únicamente los últimos 15 días (hora Perú) para mantener el servidor liviano
 function pruneOldPayments(tenant) {
   if (!tenant || !Array.isArray(tenant.payments)) return false;
@@ -1093,6 +1114,7 @@ app.post('/api/webhook/payment', verifyWebhookTenant, (req, res) => {
       deviceModel: deviceModel || 'Android',
       matchedSaleId: null,
       claimedByBranch: null,
+      claimedByColor: null,
       claimedByDeviceId: null,
       claimedByName: null,
       claimedAt: null
@@ -1305,6 +1327,7 @@ app.post('/api/payments/:paymentId/claim', (req, res) => {
     (deviceId && devicesMap[deviceId] && devicesMap[deviceId].deviceName) ||
     'Sucursal';
   const cleanBranch = String(rawBranch).trim().slice(0, 60) || 'Sucursal';
+  const cleanColor = resolveBranchColor(cleanBranch, req.body && req.body.branchColor);
   const rawClaimer = (req.body && req.body.claimedByName) || cleanBranch;
   const cleanClaimerName = String(rawClaimer).trim().slice(0, 60) || cleanBranch;
 
@@ -1324,6 +1347,7 @@ app.post('/api/payments/:paymentId/claim', (req, res) => {
       success: false,
       alreadyClaimed: true,
       claimedByBranch: payment.claimedByBranch,
+      claimedByColor: payment.claimedByColor || resolveBranchColor(payment.claimedByBranch),
       claimedByDeviceId: payment.claimedByDeviceId || null,
       claimedByName: payment.claimedByName || payment.claimedByBranch,
       claimedAt: payment.claimedAt || null,
@@ -1332,6 +1356,7 @@ app.post('/api/payments/:paymentId/claim', (req, res) => {
   }
 
   payment.claimedByBranch = cleanBranch;
+  payment.claimedByColor = cleanColor;
   payment.claimedByDeviceId = deviceId || null;
   payment.claimedByName = cleanClaimerName;
   payment.claimedAt = new Date().toISOString();
@@ -1341,6 +1366,7 @@ app.post('/api/payments/:paymentId/claim', (req, res) => {
     tenantId: tenant.id,
     paymentId: payment.id,
     claimedByBranch: payment.claimedByBranch,
+    claimedByColor: payment.claimedByColor,
     claimedByDeviceId: payment.claimedByDeviceId,
     claimedByName: payment.claimedByName,
     claimedAt: payment.claimedAt
@@ -1384,6 +1410,7 @@ app.post('/api/payments/:paymentId/unclaim', (req, res) => {
 
   const prevBranch = payment.claimedByBranch;
   payment.claimedByBranch = null;
+  payment.claimedByColor = null;
   payment.claimedByDeviceId = null;
   payment.claimedByName = null;
   payment.claimedAt = null;
@@ -1393,6 +1420,7 @@ app.post('/api/payments/:paymentId/unclaim', (req, res) => {
     tenantId: tenant.id,
     paymentId: payment.id,
     claimedByBranch: null,
+    claimedByColor: null,
     claimedByDeviceId: null,
     claimedByName: null,
     claimedAt: null

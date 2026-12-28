@@ -71,6 +71,13 @@ function getPeruDateFromIso(isoStr) {
   return new Date(ms - 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
+function isPaymentFromTodayPeru(payment) {
+  if (!payment || !payment.receivedAt) return true;
+  const payDate = getPeruDateFromIso(payment.receivedAt);
+  if (!payDate) return true;
+  return payDate === getPeruDateString();
+}
+
 const BRANCH_COLOR_PALETTE = [
   '#1D4ED8', // Azul Ejecutivo
   '#047857', // Esmeralda
@@ -1321,6 +1328,13 @@ app.post('/api/payments/:paymentId/claim', (req, res) => {
   if (!payment) {
     return res.status(404).json({ success: false, message: 'Pago no encontrado.' });
   }
+  if (!isSuper && !isPaymentFromTodayPeru(payment)) {
+    return res.status(403).json({
+      success: false,
+      dayClosed: true,
+      message: '🔒 Día cerrado: solo se pueden confirmar cobros del día de hoy.'
+    });
+  }
 
   const rawBranch = (req.body && req.body.branchName) ||
     req.headers['x-device-name'] ||
@@ -1383,7 +1397,112 @@ app.post('/api/payments/:paymentId/claim', (req, res) => {
   });
 });
 
-// 3d. Modo Multi-Sucursal: Liberar reclamo (protegido por PIN del dueño o Super-Admin)
+// 3d. Modo Multi-Sucursal: Reasignar pago por el Dueño (cambiar de tienda, aceptar como Dueño/Personal o dejar Pendiente)
+app.post('/api/payments/:paymentId/reassign', (req, res) => {
+  const tenant = resolveTenant(req, true);
+  if (!tenant) return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
+
+  const superKey = (req.headers['x-super-admin-key'] || (req.query && req.query.key) || '').toString().trim();
+  const isSuper = Boolean(superKey && superKey === SUPER_ADMIN_KEY);
+
+  const tokenHeader = req.headers['x-api-key'] || req.headers['authorization'];
+  const cleanToken = tokenHeader ? tokenHeader.replace('Bearer ', '').trim() : '';
+  const hasApiKey = Boolean(cleanToken && cleanToken === tenant.apiKey);
+
+  const enteredPin = ((req.body && req.body.pin) || '').toString().trim();
+  const expectedPin = (tenant.adminPin || ADMIN_PIN).toString().trim();
+  const hasValidPin = Boolean(enteredPin && enteredPin === expectedPin);
+
+  if (!isSuper && !hasApiKey && !hasValidPin) {
+    return res.status(401).json({
+      success: false,
+      message: 'No autorizado. Solo el dueño puede cambiar o asignar pagos entre tiendas.'
+    });
+  }
+
+  if (!isSuper) {
+    const license = evaluateTenantLicense(tenant);
+    if (!license.valid) {
+      return res.status(403).json({ success: false, licenseExpired: true, message: license.message });
+    }
+  }
+
+  const { paymentId } = req.params;
+  const payment = (tenant.payments || []).find(p => p.id === paymentId);
+  if (!payment) {
+    return res.status(404).json({ success: false, message: 'Pago no encontrado.' });
+  }
+  if (!isSuper && !isPaymentFromTodayPeru(payment)) {
+    return res.status(403).json({
+      success: false,
+      dayClosed: true,
+      message: '🔒 Día cerrado: solo se pueden modificar operaciones del día de hoy.'
+    });
+  }
+
+  const mode = String((req.body && req.body.mode) || '').trim().toLowerCase();
+  const rawBranch = (req.body && req.body.branchName) ? String(req.body.branchName).trim().slice(0, 60) : '';
+  const targetDeviceId = normalizeDeviceId((req.body && req.body.deviceId) || '');
+
+  if (mode === 'pending' || (!mode && !rawBranch)) {
+    payment.claimedByBranch = null;
+    payment.claimedByColor = null;
+    payment.claimedByDeviceId = null;
+    payment.claimedByName = null;
+    payment.claimedAt = null;
+  } else if (mode === 'owner') {
+    payment.claimedByBranch = 'Dueño / Personal';
+    payment.claimedByColor = '#0F172A';
+    payment.claimedByDeviceId = 'OWNER';
+    payment.claimedByName = 'Dueño';
+    payment.claimedAt = new Date().toISOString();
+  } else {
+    const cleanBranch = rawBranch || 'Sucursal';
+    const devicesMap = ensureTenantDevices(tenant);
+    const matchedDev = targetDeviceId && devicesMap[targetDeviceId]
+      ? devicesMap[targetDeviceId]
+      : Object.values(devicesMap).find(d => !d.revoked && (d.deviceName || '').toLowerCase() === cleanBranch.toLowerCase());
+    const chosenColor = resolveBranchColor(
+      cleanBranch,
+      (req.body && req.body.branchColor) || (matchedDev && matchedDev.branchColor)
+    );
+    payment.claimedByBranch = cleanBranch;
+    payment.claimedByColor = chosenColor;
+    payment.claimedByDeviceId = (matchedDev && matchedDev.deviceId) || targetDeviceId || null;
+    payment.claimedByName = cleanBranch;
+    payment.claimedAt = new Date().toISOString();
+  }
+
+  saveDatabase(tenant);
+
+  const claimEvent = {
+    tenantId: tenant.id,
+    paymentId: payment.id,
+    claimedByBranch: payment.claimedByBranch,
+    claimedByColor: payment.claimedByColor,
+    claimedByDeviceId: payment.claimedByDeviceId,
+    claimedByName: payment.claimedByName,
+    claimedAt: payment.claimedAt
+  };
+
+  notifySseClients(tenant.id, 'payment_claimed', claimEvent);
+  io.to(`tenant:${tenant.id}`).emit('payment_claimed', claimEvent);
+  console.log(`✏️ [REASIGNAR][${tenant.id}] Pago ${payment.id} -> ${payment.claimedByBranch || 'PENDIENTE'}`);
+
+  const friendlyMsg = !payment.claimedByBranch
+    ? 'Pago dejado como Pendiente.'
+    : (payment.claimedByDeviceId === 'OWNER'
+        ? 'Pago aceptado como Dueño / Personal.'
+        : `Pago asignado a ${payment.claimedByBranch}.`);
+
+  return res.status(200).json({
+    success: true,
+    payment,
+    message: friendlyMsg
+  });
+});
+
+// 3e. Modo Multi-Sucursal: Liberar reclamo (protegido por PIN del dueño o Super-Admin)
 app.post('/api/payments/:paymentId/unclaim', (req, res) => {
   const tenant = resolveTenant(req, true);
   if (!tenant) return res.status(404).json({ success: false, message: 'Negocio no encontrado' });
@@ -1406,6 +1525,13 @@ app.post('/api/payments/:paymentId/unclaim', (req, res) => {
   const payment = (tenant.payments || []).find(p => p.id === paymentId);
   if (!payment) {
     return res.status(404).json({ success: false, message: 'Pago no encontrado.' });
+  }
+  if (!isSuper && !isPaymentFromTodayPeru(payment)) {
+    return res.status(403).json({
+      success: false,
+      dayClosed: true,
+      message: '🔒 Día cerrado: solo se pueden confirmar cobros del día de hoy.'
+    });
   }
 
   const prevBranch = payment.claimedByBranch;
@@ -1463,6 +1589,8 @@ app.get('/api/payments/stream', (req, res) => {
 
   const deviceId = normalizeDeviceId(req.headers['x-device-id'] || (req.query && req.query.deviceId) || '');
   const deviceName = ((req.headers['x-device-name'] || (req.query && req.query.deviceName) || 'Celular Cajera') + '').trim().slice(0, 60);
+  const rawBranchColor = ((req.headers['x-branch-color'] || (req.query && req.query.branchColor) || '') + '').trim();
+  const branchColor = /^#[0-9A-Fa-f]{6}$/.test(rawBranchColor) ? rawBranchColor.toUpperCase() : null;
   const providedKey = ((req.headers['x-api-key'] || (req.query && req.query.apiKey) || '') + '').trim();
 
   res.writeHead(200, {
@@ -1503,9 +1631,12 @@ app.get('/api/payments/stream', (req, res) => {
     // Registrar o actualizar presencia del celular Cajera en PostgreSQL
     const nowIso = new Date().toISOString();
     const prev = devicesMap[deviceId];
+    const resolvedName = deviceName || (prev && prev.deviceName) || 'Celular Cajera';
+    const resolvedColor = branchColor || (prev && prev.branchColor) || resolveBranchColor(resolvedName);
     devicesMap[deviceId] = {
       deviceId,
-      deviceName: deviceName || (prev && prev.deviceName) || 'Celular Cajera',
+      deviceName: resolvedName,
+      branchColor: resolvedColor,
       role: 'CASHIER',
       revoked: false,
       revokedAt: null,
@@ -1514,8 +1645,8 @@ app.get('/api/payments/stream', (req, res) => {
       firstSeenAt: (prev && prev.firstSeenAt) || nowIso,
       lastSeenAt: nowIso
     };
-    // Evitar guardar en disco/BD en cada reconexión rápida si ya estaba igual, salvo nueva entrada o cambio de nombre
-    if (!prev || prev.deviceName !== devicesMap[deviceId].deviceName) {
+    // Evitar guardar en disco/BD en cada reconexión rápida si ya estaba igual, salvo nueva entrada o cambio de nombre/color
+    if (!prev || prev.deviceName !== devicesMap[deviceId].deviceName || prev.branchColor !== devicesMap[deviceId].branchColor) {
       saveDatabase(tenant);
     }
   }
@@ -1666,6 +1797,43 @@ app.get('/api/payments', (req, res) => {
     }
   }
 
+  // Construir catálogo de sucursales/tiendas activas del negocio (dispositivos + nombres usados)
+  const devicesMap = ensureTenantDevices(tenant);
+  const onlineDeviceIds = new Set(
+    sseClients.filter(c => c.tenantId === tenant.id && c.deviceId).map(c => c.deviceId)
+  );
+  const branchesMap = new Map();
+  for (const d of Object.values(devicesMap)) {
+    if (d.revoked) continue;
+    const bName = (d.deviceName || '').trim();
+    if (!bName) continue;
+    const key = bName.toLowerCase();
+    if (!branchesMap.has(key)) {
+      branchesMap.set(key, {
+        name: bName,
+        color: d.branchColor || resolveBranchColor(bName),
+        deviceId: d.deviceId,
+        online: onlineDeviceIds.has(d.deviceId)
+      });
+    } else if (onlineDeviceIds.has(d.deviceId)) {
+      branchesMap.get(key).online = true;
+    }
+  }
+  for (const p of allPayments) {
+    const bName = (p.claimedByBranch || '').trim();
+    if (!bName || bName.toLowerCase() === 'dueño / personal') continue;
+    const key = bName.toLowerCase();
+    if (!branchesMap.has(key)) {
+      branchesMap.set(key, {
+        name: bName,
+        color: p.claimedByColor || resolveBranchColor(bName),
+        deviceId: p.claimedByDeviceId || '',
+        online: false
+      });
+    }
+  }
+  const branches = Array.from(branchesMap.values());
+
   res.json({
     success: true,
     tenantId: tenant.id,
@@ -1683,6 +1851,7 @@ app.get('/api/payments', (req, res) => {
       count: filteredPayments.length
     },
     payments: filteredPayments,
+    branches,
     cajeraActive: tenant.cajeraActive !== false,
     multiBranch: Boolean(tenant.multiBranch)
   });

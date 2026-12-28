@@ -7,6 +7,14 @@ const fs = require('fs');
 const os = require('os');
 const { initCloudDb, persistTenant, deleteTenantFromDb, persistMeta, getDbStatus } = require('./db');
 
+// Blindaje global de proceso: evitar que errores de red/sockets transitorios apaguen el servidor en producción
+process.on('unhandledRejection', (reason) => {
+  console.error('⚠️ [UnhandledRejection capturado]:', reason && reason.message ? reason.message : reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('⚠️ [UncaughtException capturado]:', err && err.stack ? err.stack : err);
+});
+
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
@@ -613,14 +621,24 @@ function disconnectAndRevokeSse(tenantId, targetDeviceId, reason, message) {
   return kickedCount;
 }
 
-// Heartbeat periódico (cada 25 segundos) para mantener vivo Render / Cloudflare y 4G/5G
+// Heartbeat periódico (cada 25 segundos) para mantener vivo Render / Cloudflare y 4G/5G y limpiar sockets caídos
 setInterval(() => {
   const ping = `: keepalive\n\n`;
-  sseClients.forEach(client => {
+  const alive = [];
+  for (const client of sseClients) {
+    if (!client || !client.res || client.res.writableEnded || client.res.destroyed) {
+      continue;
+    }
     try {
       client.res.write(ping);
-    } catch (e) {}
-  });
+      alive.push(client);
+    } catch (e) {
+      try { client.res.end(); } catch (_) {}
+    }
+  }
+  if (alive.length !== sseClients.length) {
+    sseClients = alive;
+  }
 }, 25000);
 
 // Vigilante automático de vencimientos (cada 5 minutos): notifica bloqueo automático en tiempo real al cumplirse el periodo de gracia
@@ -1595,10 +1613,14 @@ app.get('/api/payments/stream', (req, res) => {
 
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
-    'Cache-Control': 'no-cache',
+    'Cache-Control': 'no-cache, no-transform',
     'Connection': 'keep-alive',
+    'X-Accel-Buffering': 'no',
     'Access-Control-Allow-Origin': '*'
   });
+  if (typeof res.flushHeaders === 'function') {
+    try { res.flushHeaders(); } catch (_) {}
+  }
 
   // 1. Si el APK v2.1+ envió apiKey y ya no coincide (clave rotada por el dueño) -> expulsar y borrar
   if (providedKey && providedKey !== tenant.apiKey) {

@@ -28,7 +28,14 @@ async function initCloudDb(database) {
       ssl: { rejectUnauthorized: false },
       max: 6,
       idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 15000
+      connectionTimeoutMillis: 15000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000
+    });
+
+    // Blindaje crítico para Neon Serverless: nunca tumbar el servidor si Neon cierra una conexión inactiva
+    pool.on('error', (err) => {
+      console.warn('⚠️ [PostgreSQL Pool] Reconexión automática de socket inactivo:', err && err.message ? err.message : err);
     });
 
     await pool.query(`
